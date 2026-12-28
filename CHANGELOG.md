@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.3]
+
+### Changed
+
+- While the first usage answer is in flight, the rail slot shows an empty track ring (the same 24 px / 40 px box as the button) instead of leaving the slot blank and popping the ring in; if the first answer is unavailable or fails, it still disappears.
+
 ## [0.1.2]
 
 ### Changed

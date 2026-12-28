@@ -4,8 +4,9 @@
 // a popover in the same shape as the chat figures: a title with the share, a bar, and rows for the 5-hour, weekly and
 // monthly limits with their reset times. Each window's dot keeps its own colour (5-hour brand blue, weekly and
 // monthly two of the context cost figure's data-viz colours), so the three rows never look alike even at the same
-// threshold. Nothing shows while the answer isn't there (no key, no subscription, or the first fetch failed). The
-// page's fetch carries the tab's Bearer sign-in token: Pi Roam's routes have no cookies.
+// threshold. While the first answer is on its way an empty track ring holds the slot; once it settles, nothing shows
+// if there is no answer (no key, no subscription, or the fetch failed). The page's fetch carries the tab's Bearer
+// sign-in token: Pi Roam's routes have no cookies.
 
 import { IconButton, Tooltip } from "@earendil-works/elanor-react";
 import { defineFacet, PAGE_SIGN_IN_STORAGE, SIGN_IN_STORAGE, Translations } from "@earendil-works/pi-roam/v1";
@@ -37,9 +38,9 @@ const COLLAPSE_SELECTOR = "[data-coding-rail-collapse]";
 
 /**
  * The plugin's adopted stylesheet: the slot takes no box; the rail button keeps the rail's own fill and touch sizes
- * (the built-in rules are direct-child selectors, which the span stops matching); the ring and bar use the chat
- * context meter's tokens; the popover follows the chat figures' popover (secondary figures, a coloured bar, rows with
- * dots and tabular numerals).
+ * (the built-in rules are direct-child selectors, which the span stops matching) and the loading placeholder takes the
+ * same box, so the ring never shifts the foot; the ring and bar use the chat context meter's tokens; the popover
+ * follows the chat figures' popover (secondary figures, a coloured bar, rows with dots and tabular numerals).
  */
 const STYLE = `
 [${HOST_ATTR}] { display: contents; }
@@ -49,10 +50,23 @@ const STYLE = `
 	block-size: var(--semantic-dimension-size-small);
 }
 
+[data-umarahzamy-limits-placeholder] {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	inline-size: var(--semantic-dimension-size-small);
+	block-size: var(--semantic-dimension-size-small);
+}
+
 @media (width < 48rem) {
 	[${HOST_ATTR}] > [data-icon-button] {
 		block-size: var(--semantic-dimension-size-medium);
 		inline-size: var(--semantic-dimension-size-medium);
+	}
+	[data-umarahzamy-limits-placeholder] {
+		inline-size: var(--semantic-dimension-size-medium);
+		block-size: var(--semantic-dimension-size-medium);
 	}
 }
 
@@ -169,14 +183,22 @@ function pageToken(): string | null {
 }
 
 /** The usage answer, fetched on mount, when the page becomes visible again and every minute; a last good snapshot
- * stays through a failed refresh, and an unavailable answer (no key, refused key) clears it. */
-function useUsage(): { readonly snapshot: LimitsSnapshot | undefined; readonly refresh: () => void } {
-	const [state, setState] = useState<{ readonly snapshot: LimitsSnapshot | undefined }>({ snapshot: undefined });
+ * stays through a failed refresh, and an unavailable answer (no key, refused key) clears it. `settled` turns true once
+ * the first attempt has an outcome, so the loading ring shows only while that first request is in flight. */
+function useUsage(): {
+	readonly snapshot: LimitsSnapshot | undefined;
+	readonly settled: boolean;
+	readonly refresh: () => void;
+} {
+	const [state, setState] = useState<{ readonly snapshot: LimitsSnapshot | undefined; readonly settled: boolean }>({
+		snapshot: undefined,
+		settled: false,
+	});
 	const running = useRef<AbortController | undefined>(undefined);
 	const refresh = useCallback(() => {
 		const token = pageToken();
 		if (token === null) {
-			setState({ snapshot: undefined });
+			setState({ snapshot: undefined, settled: true });
 			return;
 		}
 		running.current?.abort();
@@ -190,15 +212,22 @@ function useUsage(): { readonly snapshot: LimitsSnapshot | undefined; readonly r
 				});
 				if (controller.signal.aborted) return;
 				if (!response.ok) {
-					if (response.status === 401 || response.status === 403) setState({ snapshot: undefined });
+					setState((last) => ({
+						snapshot: response.status === 401 || response.status === 403 ? undefined : last.snapshot,
+						settled: true,
+					}));
 					return;
 				}
 				const answer = (await response.json()) as LimitsAnswer;
 				if (controller.signal.aborted) return;
-				if (answer.kind === "ok") setState({ snapshot: answer.snapshot });
-				else if (answer.kind === "unavailable") setState({ snapshot: undefined });
+				setState((last) => ({
+					snapshot:
+						answer.kind === "ok" ? answer.snapshot : answer.kind === "unavailable" ? undefined : last.snapshot,
+					settled: true,
+				}));
 			} catch {
 				// A failed refresh keeps what showed; with nothing yet the ring stays hidden.
+				if (!controller.signal.aborted) setState((last) => ({ snapshot: last.snapshot, settled: true }));
 			}
 		})();
 	}, []);
@@ -217,7 +246,7 @@ function useUsage(): { readonly snapshot: LimitsSnapshot | undefined; readonly r
 			running.current?.abort();
 		};
 	}, [refresh]);
-	return { snapshot: state.snapshot, refresh };
+	return { snapshot: state.snapshot, settled: state.settled, refresh };
 }
 
 /** The 5-hour limit as a ring: the used share filled from the top, in the context meter's colour band. */
@@ -296,7 +325,7 @@ function LimitsDetails({ snapshot, now }: { readonly snapshot: LimitsSnapshot; r
 /** The rail's ring button and popover, drawn into the injected slot. */
 function LimitsButton() {
 	const { t } = useMessages(messages);
-	const { snapshot, refresh } = useUsage();
+	const { snapshot, settled, refresh } = useUsage();
 	const popup = usePopup();
 	const [now, setNow] = useState(() => Date.now());
 	useEffect(() => {
@@ -310,7 +339,18 @@ function LimitsButton() {
 	useEffect(() => {
 		if (snapshot === undefined && popup.open) popup.onOpenChange(false);
 	}, [snapshot, popup]);
-	if (snapshot === undefined) return null;
+	if (snapshot === undefined) {
+		// While the first answer is on its way, an empty track ring holds the slot (the context meter's own loading
+		// look); without an answer after that, nothing shows.
+		if (!settled) {
+			return (
+				<span aria-hidden="true" data-umarahzamy-limits-placeholder="">
+					<LimitsRing percent={0} semantic="neutral" />
+				</span>
+			);
+		}
+		return null;
+	}
 	const session = snapshot.windows.find((window) => window.kind === "session") ?? snapshot.windows[0];
 	if (session === undefined) return null;
 	const percent = clampPercent(session.usedPercent);

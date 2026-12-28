@@ -43,7 +43,7 @@
   - Ring fill = 5-hour used percent (the snapshot window with `kind: "session"`, else the first window).
   - The button's `aria-label` and an Elanor `Tooltip` carry the used share and reset countdown ("resets in …", "resets now"); pressing opens a `Popover` (`usePopup`) with the source label, 5-hour share and bar, and a row plus "Resets" line (countdown plus local time) for each window.
   - Reset time shows countdown (at most two units) plus local clock (5-hour) or weekday/day/month and clock (weekly, monthly), formatted inside the message catalog so the Pi language's formats apply.
-  - Refresh on mount, on `visibilitychange` to visible, every 60 s while visible, and when the popover opens; a failed `error` refresh keeps the last good snapshot; `unavailable` (no key, 401/403) clears it and closes the popover; nothing shows before the first good snapshot.
+  - Refresh on mount, on `visibilitychange` to visible, every 60 s while visible, and when the popover opens; a failed `error` refresh keeps the last good snapshot; `unavailable` (no key, 401/403) clears it and closes the popover. Until the first request settles, an `aria-hidden` placeholder (`[data-umarahzamy-limits-placeholder]`, same 24 px / narrow 40 px box) shows the empty track ring (`LimitsRing` at 0%); once settled with no snapshot, nothing shows.
   - A 15 s ticker recomputes the countdown text; the rail button's fill and touch sizes mirror `rail.module.css` through rules scoped to `[data-umarahzamy-limits-host] > [data-icon-button]`.
 - Adding a source: add an adapter in `limits-source.ts` (or a new module) answering the same `LimitsAnswer` and label its windows; the page is source-agnostic.
 

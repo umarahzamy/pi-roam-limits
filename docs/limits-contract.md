@@ -86,7 +86,9 @@ A second source is another adapter answering the same `LimitsAnswer`; the page d
 ## Page behaviour
 
 - Fetch on mount of the attached button, on `visibilitychange` to visible, every 60 s while visible, and when the popover opens; each new fetch aborts the previous one; cleanup clears the timers, listener and request.
-- An `ok` answer sets the snapshot; `unavailable` or a 401/403 response clears it and closes an open popover (so a later answer doesn't reopen it); an `error` or failed fetch keeps the last good snapshot; before any good snapshot the button renders nothing and the rail is unchanged.
+- Before the first answer settles the slot shows the empty track ring placeholder described below; the real button replaces it in the same box.
+- An `ok` answer sets the snapshot; `unavailable` or a 401/403 response clears it and closes an open popover (so a later answer doesn't reopen it); an `error` or failed fetch keeps the last good snapshot.
+- The hook reports `settled`: false until the first request gets any response or fails. While not settled the slot renders a non-interactive placeholder (`[data-umarahzamy-limits-placeholder]`, `aria-hidden`, the same 24 px desktop / 40 px narrow box as the button) holding an empty track ring (`percent = 0`, no fill), so the icon is present from first paint like the context meter's loading track. Once settled without a snapshot, the button renders nothing (no permanent placeholder when there is no key).
 - A 15 s ticker updates `now`, recomputing the button's countdown text and, when open, the popover's; the 60 s poll refreshes the percentages and reset instants.
 
 ## Tests and manual checks
