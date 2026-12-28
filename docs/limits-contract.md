@@ -1,0 +1,95 @@
+# Limits reference
+
+## Overview
+
+The plugin adds a small ring before the coding rail's Inbox entry showing the OpenCode Go 5-hour used share. Hovering shows the share and reset countdown; pressing opens a popover with the 5-hour, weekly and monthly limits and their reset times. It is read-only: one server route reads OpenCode Go's usage endpoint with the server's `OPENCODE_API_KEY`, and the page holds the ring in the rail foot.
+
+## Server route
+
+`GET /x/umarahzamy.limits/usage` (not public; the page fetches it same-origin with the page's credentials). `?fresh` skips the in-memory cache; normally a good answer is cached 15 s and concurrent requests share one fetch.
+
+```jsonc
+// ok
+{
+  "kind": "ok",
+  "snapshot": {
+    "source": "opencode-go",
+    "sourceLabel": "OpenCode Go",
+    "checkedAt": 1798464604697,
+    "windows": [
+      { "kind": "session", "label": "5-hour", "usedPercent": 9, "resetsAt": "2026-12-28T13:45:56.000Z" },
+      { "kind": "weekly", "label": "Weekly", "usedPercent": 3, "resetsAt": "2027-01-04T00:00:00.000Z" },
+      { "kind": "monthly", "label": "Monthly", "usedPercent": 86, "resetsAt": "2026-12-30T11:31:38.000Z" }
+    ]
+  }
+}
+// unavailable (no key, or the endpoint refused the key: 401/403)
+{ "kind": "unavailable", "reason": "missing-key" }
+// error (timeout, network, other HTTP status, or malformed body)
+{ "kind": "error", "reason": "timeout" }
+```
+
+- `OPENCODE_API_KEY` is read on each server fetch; it never appears in the answer, an error reason or a log. A missing key makes no request.
+- Timeout is 10 s (`AbortSignal.timeout`); `signal.aborted` after a fetch rejection is reported as `timeout`, otherwise `network`.
+- A failed answer isn't cached; the page keeps showing its last good snapshot.
+
+## OpenCode Go adapter
+
+`limits-source.ts` calls `GET https://opencode.ai/zen/go/v1/usage` with `authorization: Bearer ${OPENCODE_API_KEY}` and `accept: application/json`.
+
+The response shape verified against the live endpoint:
+
+```json
+{
+  "usage": {
+    "rolling": { "status": "ok", "percent": 9, "resetsAt": "2026-12-28T13:45:56.000Z" },
+    "weekly": { "percent": 3, "resetsAt": "2027-01-04T00:00:00.000Z" },
+    "monthly": { "percent": 86, "resetsAt": "2026-12-30T11:31:38.000Z" }
+  }
+}
+```
+
+- `rolling` → `session` / `5-hour`; `weekly` → `weekly` / `Weekly`; `monthly` → `monthly` / `Monthly`.
+- `percent` is the used share and is clamped to 0–100; `resetsAt` must parse as a date; any missing window or malformed field rejects the whole body as `malformed`.
+- `401`/`403` becomes `unavailable` (no OpenCode Go subscription or a bad key); other non-OK statuses become `error` with `http-<status>`.
+
+A second source is another adapter answering the same `LimitsAnswer`; the page draws `sourceLabel` and every window in order, and uses the `session` window (else the first) for the ring.
+
+## Rail slot and DOM contract
+
+- The plugin is a `pageHold`: it mounts with the page, adopts one `CSSStyleSheet` into `document.adoptedStyleSheets`, and observes `document.body` child changes.
+- Anchor: the coding rail's foot `[data-coding-rail-foot]`. If several exist (one hidden for the other width), the one `checkVisibility()` reports shown is used, else the first.
+- Inserted slot: `<span data-umarahzamy-limits-host>` before the foot's `[data-coding-inbox-entry]`; if there is no Inbox entry, before `[data-coding-rail-collapse]`, else appended. The slot is re-inserted when React removes or moves it; the observer re-checks on each child change.
+- Slot CSS: `[data-umarahzamy-limits-host] { display: contents; }`, so the portaled button sits in the foot's own flex row/column (expanded row, collapsed column, phone drawer) with the built-in gap.
+- Unmount: observer disconnected, slot removed, stylesheet removed, page fetch aborted.
+
+## Ring, colours and popup
+
+- Trigger: Elanor `IconButton` (`density="compact"`, rendered through `Popover.Trigger`) with `data-umarahzamy-limits`, `aria-label` and native `title` carrying `<label> limit: <used>, resets in <countdown>` / `<used> · resets in <countdown>`.
+- `Popover` comes from `@earendil-works/pi-roam/v1/web` with `usePopup`: Back/Forward close it; it is a page overlay while open; position `side="top"` `align="start"` `sideOffset={4}`.
+- Ring SVG: 16×16 viewBox, radius 5.5, stroke width 2, track `--semantic-color-background-fill-secondary`, fill arc rotated to start at the top (`transform="rotate(-90 8 8)"`), `stroke-dasharray = 2πr`, `stroke-dashoffset = 2πr × (1 − used/100)` set as attributes (no inline styles).
+- Colours mirror the chat context meter (`plugins/transcript/figures.tsx`, `figures.module.css` and Elanor's `Meter`):
+  - neutral (`share < 0.8`): `--semantic-color-background-fill-primary`
+  - warning (`0.8 ≤ share < 0.95`): `--semantic-color-border-warning`
+  - negative (`share ≥ 0.95`): `--semantic-color-border-negative`
+  - forced colours: `Highlight` (track `CanvasText`).
+- Popup content mirrors the figures' popover `section`: header with `Popover.Title` (source label) and headline (`<used>`), a 4-unit-high SVG bar of the 5-hour share in its colour on the secondary track, then a `dl` with for each window:
+  - a row with a coloured dot, the window label and `<used>`;
+  - a reset row: "Resets in", then `<countdown> · <local time>` (5-hour: clock; weekly/monthly: weekday, day, month and clock).
+
+## Page behaviour
+
+- Fetch on mount of the attached button, on `visibilitychange` to visible, every 60 s while visible, and when the popover opens; each new fetch aborts the previous one; cleanup clears the timer, listener and request.
+- A failed refresh keeps the last good snapshot; before any good snapshot (no key, unavailable, error, loading) the button renders nothing and the rail is unchanged.
+- Time text is computed on render from `Date.now()`; the minute poll and popover open refresh it.
+
+## Tests and manual checks
+
+`test/limits.test.ts` covers clamping, semantic bands (80/95 thresholds), countdown wording, live payload mapping, malformed payloads, bearer header, missing/unauthorized/HTTP/network/timeout/malformed reasons, and that the key never appears in the answer.
+
+Manual checks in a running Pi Roam:
+
+1. With `OPENCODE_API_KEY` in the server environment, the ring appears immediately before Inbox in the expanded sidebar and collapsed rail (and drawer on a phone width).
+2. Hovering shows the used share and reset countdown; the fill matches the context meter colours at low, ≥80% and ≥95% values.
+3. Clicking opens the popover listing 5-hour, Weekly and Monthly with their resets; Back/Escape click-outside close it.
+4. With the key removed and the server restarted, the ring does not appear.
