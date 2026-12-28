@@ -2,8 +2,10 @@
 // into it. The ring fills with the OpenCode Go 5-hour used share in the chat context meter's colours (brand blue,
 // warning from 80%, negative from 95%); hovering shows an Elanor tooltip with the reset countdown and pressing opens
 // a popover in the same shape as the chat figures: a title with the share, a bar, and rows for the 5-hour, weekly and
-// monthly limits with their reset times. Nothing shows while the answer isn't there (no key, no subscription, or the
-// first fetch failed). The page's fetch carries the tab's Bearer sign-in token: Pi Roam's routes have no cookies.
+// monthly limits with their reset times. Each window's dot keeps its own colour (5-hour brand blue, weekly and
+// monthly two of the context cost figure's data-viz colours), so the three rows never look alike even at the same
+// threshold. Nothing shows while the answer isn't there (no key, no subscription, or the first fetch failed). The
+// page's fetch carries the tab's Bearer sign-in token: Pi Roam's routes have no cookies.
 
 import { IconButton, Tooltip } from "@earendil-works/elanor-react";
 import { defineFacet, PAGE_SIGN_IN_STORAGE, SIGN_IN_STORAGE, Translations } from "@earendil-works/pi-roam/v1";
@@ -124,10 +126,16 @@ const STYLE = `
 	inline-size: var(--semantic-dimension-size-xx-small);
 	block-size: var(--semantic-dimension-size-xx-small);
 	border-radius: var(--semantic-dimension-radius-full);
+}
+[data-umarahzamy-limits-popup] [data-limits-dot][data-window="session"] {
 	background: var(--semantic-color-background-fill-primary);
 }
-[data-umarahzamy-limits-popup] [data-limits-dot][data-semantic="warning"] { background: var(--semantic-color-border-warning); }
-[data-umarahzamy-limits-popup] [data-limits-dot][data-semantic="negative"] { background: var(--semantic-color-border-negative); }
+[data-umarahzamy-limits-popup] [data-limits-dot][data-window="weekly"] {
+	background: var(--semantic-color-background-fill-data-viz-400);
+}
+[data-umarahzamy-limits-popup] [data-limits-dot][data-window="monthly"] {
+	background: var(--semantic-color-background-fill-data-viz-700);
+}
 [data-umarahzamy-limits-popup] [data-limits-reset] { margin-block-end: var(--semantic-dimension-space-gap-small); }
 [data-umarahzamy-limits-popup] [data-limits-reset]:last-child { margin-block-end: 0; }
 
@@ -136,7 +144,7 @@ const STYLE = `
 	[data-umarahzamy-limits-ring] [data-limits-fill][data-semantic] { stroke: Highlight; forced-color-adjust: none; }
 	[data-umarahzamy-limits-popup] [data-limits-bar-track] { fill: CanvasText; }
 	[data-umarahzamy-limits-popup] [data-limits-bar-fill][data-semantic] { fill: Highlight; forced-color-adjust: none; }
-	[data-umarahzamy-limits-popup] [data-limits-dot][data-semantic] { background: Highlight; forced-color-adjust: none; }
+	[data-umarahzamy-limits-popup] [data-limits-dot][data-window] { background: Highlight; forced-color-adjust: none; }
 }
 `;
 
@@ -268,7 +276,7 @@ function LimitsDetails({ snapshot, now }: { readonly snapshot: LimitsSnapshot; r
 						<Fragment key={window.kind}>
 							<div data-limits-row={window.kind}>
 								<dt>
-									<span aria-hidden="true" data-limits-dot="" data-semantic={semanticOf(percent)} />
+									<span aria-hidden="true" data-limits-dot="" data-window={window.kind} />
 									{window.label}
 								</dt>
 								<dd>{t("used", percent)}</dd>

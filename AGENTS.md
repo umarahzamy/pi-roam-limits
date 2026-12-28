@@ -29,8 +29,10 @@
 - OpenCode Go mapper (`limits-source.ts`):
   - Endpoint `GET https://opencode.ai/zen/go/v1/usage`, header `authorization: Bearer <OPENCODE_API_KEY>`.
   - `usage.rolling` → `{ kind: "session", label: "5-hour" }`, `usage.weekly` → `{ kind: "weekly", label: "Weekly" }`, `usage.monthly` → `{ kind: "monthly", label: "Monthly" }`, each `{ usedPercent, resetsAt }`; percent clamped 0–100; missing or malformed fields reject the whole answer (`malformed`).
-- Thresholds and colours (`semanticOf`, `STYLE` in `web.tsx`), mirroring the chat context meter:
-  - neutral below 80% (`--semantic-color-background-fill-primary`), warning from 80% (`--semantic-color-border-warning`), negative from 95% (`--semantic-color-border-negative`); forced colours use `Highlight`.
+- Thresholds and colours (`semanticOf`, `STYLE` in `web.tsx`):
+  - The ring and the 5-hour bar mirror the chat context meter: neutral below 80% (`--semantic-color-background-fill-primary`), warning from 80% (`--semantic-color-border-warning`), negative from 95% (`--semantic-color-border-negative`).
+  - The popover's window dots use one fixed colour per window (`[data-limits-dot][data-window]`), like the context cost figure: `session` → `--semantic-color-background-fill-primary`, `weekly` → `--semantic-color-background-fill-data-viz-400` (teal), `monthly` → `--semantic-color-background-fill-data-viz-700` (purple).
+  - Forced colours use `Highlight`/`CanvasText` with `forced-color-adjust: none`.
 - DOM contracts (Pi Roam 1.12):
   - Coding rail foot: `[data-coding-rail-foot]`; built-in Inbox entry: `[data-coding-inbox-entry]`; collapse control `[data-coding-rail-collapse]`.
   - Inserted slot: `<span data-umarahzamy-limits-host>` before the foot's Inbox entry (fallback: before the collapse control, else appended); removed on unmount.

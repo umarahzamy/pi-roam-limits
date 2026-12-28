@@ -69,13 +69,17 @@ A second source is another adapter answering the same `LimitsAnswer`; the page d
 - Because the button is inside the injected span, the stylesheet repeats the rail's direct-child sizing: `[data-umarahzamy-limits-host] > [data-icon-button]::before` is `--semantic-dimension-size-small`, and below 48rem the button is `--semantic-dimension-size-medium`.
 - `Popover` comes from `@earendil-works/pi-roam/v1/web` with `usePopup`: Back/Forward close it; it is a page overlay while open; position `side="top"` `align="start"` `sideOffset={4}`.
 - Ring SVG: 16×16 viewBox, radius 5.5, stroke width 2, track `--semantic-color-background-fill-secondary`, fill arc rotated to start at the top (`transform="rotate(-90 8 8)"`), `stroke-dasharray = 2πr`, `stroke-dashoffset = 2πr × (1 − used/100)` set as attributes (no inline styles).
-- Colours mirror the chat context meter (`plugins/transcript/figures.tsx`, `figures.module.css` and Elanor's `Meter`):
+- The ring and the 5-hour bar mirror the chat context meter's threshold colours (`plugins/transcript/figures.tsx`, `figures.module.css` and Elanor's `Meter`):
   - neutral (`share < 0.8`): `--semantic-color-background-fill-primary`
   - warning (`0.8 ≤ share < 0.95`): `--semantic-color-border-warning`
   - negative (`share ≥ 0.95`): `--semantic-color-border-negative`
-  - forced colours: `Highlight` on every fill/dot with `forced-color-adjust: none` (selectors carry the same attribute specificity as the normal rules), tracks `CanvasText`.
+- The popover's window dots use one fixed identity colour per window from the context cost figure's data-viz palette (`[data-limits-dot][data-window]`), so rows stay distinct at the same thresholds:
+  - 5-hour (`session`): `--semantic-color-background-fill-primary`
+  - weekly: `--semantic-color-background-fill-data-viz-400` (teal)
+  - monthly: `--semantic-color-background-fill-data-viz-700` (purple)
+- Forced colours: `Highlight` with `forced-color-adjust: none` on the ring fill, bar fill and every window dot (selectors carry the same attribute specificity as the normal rules); tracks `CanvasText`.
 - Popup content mirrors the figures' popover `section`: header with `Popover.Title` (source label) and headline (`<used>`), a 4-unit-high SVG bar of the 5-hour share in its colour on the secondary track, then a `dl` with for each window:
-  - a row with a coloured dot, the window label and `<used>`;
+  - a row with its window's fixed-colour dot, the window label and `<used>`;
   - a reset row: "Resets", then `in <countdown> · <local time>` (or `now · <local time>`), formatted inside the message catalog (5-hour: clock; weekly/monthly: weekday, day, month and clock in the Pi language's formats).
 - `[data-limits-details]` is the flex column with the small gap, mirroring the figures' `.section`; the popup holds the font, tabular numerals and minimum width.
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.2]
+
+### Changed
+
+- The popover's window dots use one fixed colour per window from Pi Roam's palette, as the context cost figure does: 5-hour brand blue, weekly data-viz 400 (teal), monthly data-viz 700 (purple). They no longer share the 5-hour colour or change with the 80%/95% thresholds; the ring and the 5-hour bar keep the context meter's threshold colours.
+
 ## [0.1.1]
 
 ### Fixed
