@@ -13,8 +13,8 @@
 - `contract.ts` — `LimitsWindowKind`, `LimitsWindow`, `LimitsSnapshot`, `LimitsAnswer` (the usage route's answer).
 - `limits-format.ts` — pure helpers: `clampPercent`, `semanticOf` (context meter thresholds), `countdown`.
 - `limits-source.ts` — the OpenCode Go adapter: `parseOpenCodeGoUsage`, `fetchOpenCodeGoUsage`.
-- `server.ts` — the usage route (`GET /x/umarahzamy.limits/usage`) with a 15 s cache and in-flight sharing.
-- `web.tsx` — the page hold: adopted stylesheet, rail-foot slot observer, ring button, hover title, popover details.
+- `server.ts` — the usage route (`GET /x/umarahzamy.limits/usage`) with a 15 s snapshot cache, 5 min unavailable cache and in-flight sharing.
+- `web.tsx` — the page hold: adopted stylesheet, rail-foot slot observer, ring button, hover tooltip, popover details.
 - `messages.ts` — English labels and countdown/percentage formatting.
 - `plugin.ts` — plugin name factory; no imports from the plugin.
 - `test/limits.test.ts` — pure tests for formatting, thresholds, parsing and fetching.
@@ -22,7 +22,7 @@
 
 ## Stable contracts
 
-- Route: `GET /x/umarahzamy.limits/usage` (private, same-origin page fetch; `?fresh` skips the server cache). Answer JSON is `LimitsAnswer`:
+- Route: `GET /x/umarahzamy.limits/usage` (private; the page fetches it with `Authorization: Bearer <PAGE_SIGN_IN_STORAGE token>`; `?fresh` skips the server cache). A good answer is cached 15 s, `unavailable` 5 min, errors not cached. Answer JSON is `LimitsAnswer`:
   - `{ kind: "ok", snapshot: { source, sourceLabel, windows, checkedAt } }`
   - `{ kind: "unavailable", reason }` — missing key (`missing-key`) or OpenCode Go refusing the key (`http-401`, `http-403`)
   - `{ kind: "error", reason }` — `timeout`, `network`, `http-<status>`, `malformed`
@@ -39,16 +39,17 @@
   - The page hold removes the MutationObserver and the inserted slot on unmount; the ring fetches only while attached to a rail foot that exists.
 - Behaviour:
   - Ring fill = 5-hour used percent (the snapshot window with `kind: "session"`, else the first window).
-  - Native `title` and the button's `aria-label` carry the used share and the reset countdown; pressing opens a `Popover` (`usePopup`) with the source label, 5-hour share and bar, and a row plus reset time for each window.
-  - Reset time shows countdown (at most two units) plus local clock (5-hour) or weekday/day/month and clock (weekly, monthly).
-  - Refresh on mount, on `visibilitychange` to visible, every 60 s while visible, and when the popover opens; a failed refresh keeps the last good snapshot; nothing shows before the first good snapshot.
+  - The button's `aria-label` and an Elanor `Tooltip` carry the used share and reset countdown ("resets in …", "resets now"); pressing opens a `Popover` (`usePopup`) with the source label, 5-hour share and bar, and a row plus "Resets" line (countdown plus local time) for each window.
+  - Reset time shows countdown (at most two units) plus local clock (5-hour) or weekday/day/month and clock (weekly, monthly), formatted inside the message catalog so the Pi language's formats apply.
+  - Refresh on mount, on `visibilitychange` to visible, every 60 s while visible, and when the popover opens; a failed `error` refresh keeps the last good snapshot; `unavailable` (no key, 401/403) clears it and closes the popover; nothing shows before the first good snapshot.
+  - A 15 s ticker recomputes the countdown text; the rail button's fill and touch sizes mirror `rail.module.css` through rules scoped to `[data-umarahzamy-limits-host] > [data-icon-button]`.
 - Adding a source: add an adapter in `limits-source.ts` (or a new module) answering the same `LimitsAnswer` and label its windows; the page is source-agnostic.
 
 ## Constraints
 
 - Do not modify `pi.coding` or other built-ins; work through the DOM anchors and public web APIs above.
-- No inline styles or `<style>` elements (Pi's CSP); use the adopted stylesheet and SVG presentation attributes only.
-- Never send `OPENCODE_API_KEY` to the page, log it, or put it in an error/reason; only the server sends it in the Authorization header.
+- No inline styles or `<style>` elements (Pi's CSP); use the adopted stylesheet and SVG presentation attributes only. Forced-colour rules must match the normal rules' selector specificity and set `forced-color-adjust: none` with `Highlight`.
+- Never send `OPENCODE_API_KEY` (or the page's sign-in token) to the wrong side, log them, or put them in an error/reason: the page sends only its own Bearer token to Pi's route; the server sends only `OPENCODE_API_KEY` to OpenCode.
 - Keep the route path, answer shape, source mapper and DOM hooks stable; update README/docs and bump versions for behavior changes.
 - Keep the MutationObserver disconnect, slot removal and fetch abort cleanup; no leaked DOM nodes or timers on unmount.
 

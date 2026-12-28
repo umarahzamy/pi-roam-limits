@@ -6,7 +6,7 @@ The plugin adds a small ring before the coding rail's Inbox entry showing the Op
 
 ## Server route
 
-`GET /x/umarahzamy.limits/usage` (not public; the page fetches it same-origin with the page's credentials). `?fresh` skips the in-memory cache; normally a good answer is cached 15 s and concurrent requests share one fetch.
+`GET /x/umarahzamy.limits/usage` (not public; Pi Roam routes have no cookies, so the page fetches it with `Authorization: Bearer <token>`, the tab's `sessionStorage[PAGE_SIGN_IN_STORAGE]` token, else `localStorage[SIGN_IN_STORAGE]`). `?fresh` skips the in-memory cache; a good answer is cached 15 s, an `unavailable` answer 5 min (the key only changes on a restart), errors are not cached, and concurrent requests share one fetch.
 
 ```jsonc
 // ok
@@ -31,7 +31,7 @@ The plugin adds a small ring before the coding rail's Inbox entry showing the Op
 
 - `OPENCODE_API_KEY` is read on each server fetch; it never appears in the answer, an error reason or a log. A missing key makes no request.
 - Timeout is 10 s (`AbortSignal.timeout`); `signal.aborted` after a fetch rejection is reported as `timeout`, otherwise `network`.
-- A failed answer isn't cached; the page keeps showing its last good snapshot.
+- An `error` answer isn't cached; the page keeps showing its last good snapshot. An `unavailable` answer clears it.
 
 ## OpenCode Go adapter
 
@@ -65,31 +65,33 @@ A second source is another adapter answering the same `LimitsAnswer`; the page d
 
 ## Ring, colours and popup
 
-- Trigger: Elanor `IconButton` (`density="compact"`, rendered through `Popover.Trigger`) with `data-umarahzamy-limits`, `aria-label` and native `title` carrying `<label> limit: <used>, resets in <countdown>` / `<used> · resets in <countdown>`.
+- Trigger: Elanor `IconButton` (`density="compact"`) rendered through `Popover.Trigger` and `Tooltip.Trigger`, with `data-umarahzamy-limits` and `aria-label` (`<label> limit: <used>, resets in <countdown>` / `resets now`). Hover and keyboard focus show Elanor's `Tooltip` (`[data-umarahzamy-limits-tip]`, `<used> · resets in <countdown>` or `resets now`); there is no native `title`.
+- Because the button is inside the injected span, the stylesheet repeats the rail's direct-child sizing: `[data-umarahzamy-limits-host] > [data-icon-button]::before` is `--semantic-dimension-size-small`, and below 48rem the button is `--semantic-dimension-size-medium`.
 - `Popover` comes from `@earendil-works/pi-roam/v1/web` with `usePopup`: Back/Forward close it; it is a page overlay while open; position `side="top"` `align="start"` `sideOffset={4}`.
 - Ring SVG: 16×16 viewBox, radius 5.5, stroke width 2, track `--semantic-color-background-fill-secondary`, fill arc rotated to start at the top (`transform="rotate(-90 8 8)"`), `stroke-dasharray = 2πr`, `stroke-dashoffset = 2πr × (1 − used/100)` set as attributes (no inline styles).
 - Colours mirror the chat context meter (`plugins/transcript/figures.tsx`, `figures.module.css` and Elanor's `Meter`):
   - neutral (`share < 0.8`): `--semantic-color-background-fill-primary`
   - warning (`0.8 ≤ share < 0.95`): `--semantic-color-border-warning`
   - negative (`share ≥ 0.95`): `--semantic-color-border-negative`
-  - forced colours: `Highlight` (track `CanvasText`).
+  - forced colours: `Highlight` on every fill/dot with `forced-color-adjust: none` (selectors carry the same attribute specificity as the normal rules), tracks `CanvasText`.
 - Popup content mirrors the figures' popover `section`: header with `Popover.Title` (source label) and headline (`<used>`), a 4-unit-high SVG bar of the 5-hour share in its colour on the secondary track, then a `dl` with for each window:
   - a row with a coloured dot, the window label and `<used>`;
-  - a reset row: "Resets in", then `<countdown> · <local time>` (5-hour: clock; weekly/monthly: weekday, day, month and clock).
+  - a reset row: "Resets", then `in <countdown> · <local time>` (or `now · <local time>`), formatted inside the message catalog (5-hour: clock; weekly/monthly: weekday, day, month and clock in the Pi language's formats).
+- `[data-limits-details]` is the flex column with the small gap, mirroring the figures' `.section`; the popup holds the font, tabular numerals and minimum width.
 
 ## Page behaviour
 
-- Fetch on mount of the attached button, on `visibilitychange` to visible, every 60 s while visible, and when the popover opens; each new fetch aborts the previous one; cleanup clears the timer, listener and request.
-- A failed refresh keeps the last good snapshot; before any good snapshot (no key, unavailable, error, loading) the button renders nothing and the rail is unchanged.
-- Time text is computed on render from `Date.now()`; the minute poll and popover open refresh it.
+- Fetch on mount of the attached button, on `visibilitychange` to visible, every 60 s while visible, and when the popover opens; each new fetch aborts the previous one; cleanup clears the timers, listener and request.
+- An `ok` answer sets the snapshot; `unavailable` or a 401/403 response clears it and closes an open popover (so a later answer doesn't reopen it); an `error` or failed fetch keeps the last good snapshot; before any good snapshot the button renders nothing and the rail is unchanged.
+- A 15 s ticker updates `now`, recomputing the button's countdown text and, when open, the popover's; the 60 s poll refreshes the percentages and reset instants.
 
 ## Tests and manual checks
 
-`test/limits.test.ts` covers clamping, semantic bands (80/95 thresholds), countdown wording, live payload mapping, malformed payloads, bearer header, missing/unauthorized/HTTP/network/timeout/malformed reasons, and that the key never appears in the answer.
+`test/limits.test.ts` covers clamping, semantic bands (80/95 thresholds), countdown wording, live payload mapping, malformed payloads, bearer header, missing/unauthorized/HTTP/network/timeout (fetch and body read)/malformed reasons, and that the key never appears in the answer.
 
 Manual checks in a running Pi Roam:
 
 1. With `OPENCODE_API_KEY` in the server environment, the ring appears immediately before Inbox in the expanded sidebar and collapsed rail (and drawer on a phone width).
-2. Hovering shows the used share and reset countdown; the fill matches the context meter colours at low, ≥80% and ≥95% values.
+2. Hovering or keyboard-focusing shows the tooltip with the used share and reset countdown; the fill matches the context meter colours at low, ≥80% and ≥95% values.
 3. Clicking opens the popover listing 5-hour, Weekly and Monthly with their resets; Back/Escape click-outside close it.
 4. With the key removed and the server restarted, the ring does not appear.

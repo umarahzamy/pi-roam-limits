@@ -94,7 +94,8 @@ export async function fetchOpenCodeGoUsage(
 	try {
 		payload = await response.json();
 	} catch {
-		return { kind: "error", reason: "malformed" };
+		// The timeout can fire while the body is still being read.
+		return { kind: "error", reason: signal.aborted ? "timeout" : "malformed" };
 	}
 	const windows = parseOpenCodeGoUsage(payload);
 	if (windows === undefined) return { kind: "error", reason: "malformed" };

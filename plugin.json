@@ -1,7 +1,7 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "umarahzamy.limits",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"title": "Limits",
 	"description": "Shows the OpenCode Go 5-hour usage limit as a ring in the coding rail, with reset times for the 5-hour, weekly and monthly limits.",
 	"requires": ["pi.coding"]

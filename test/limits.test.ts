@@ -178,4 +178,17 @@ test("reports a missing key, an unauthorized key, an HTTP failure, a network fai
 		throw new DOMException("timed out", "TimeoutError");
 	};
 	assert.deepEqual(await fetchOpenCodeGoUsage("key", timingOut, aborted.signal), { kind: "error", reason: "timeout" });
+	const bodyAborted = new AbortController();
+	const timingOutBody: FetchLike = async () => ({
+		ok: true,
+		status: 200,
+		json: async () => {
+			bodyAborted.abort();
+			throw new DOMException("aborted", "AbortError");
+		},
+	});
+	assert.deepEqual(await fetchOpenCodeGoUsage("key", timingOutBody, bodyAborted.signal), {
+		kind: "error",
+		reason: "timeout",
+	});
 });

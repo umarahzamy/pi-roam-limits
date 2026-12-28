@@ -1,14 +1,15 @@
 // The limits plugin on the page: a page hold inserts a slot before the coding rail's Inbox entry and portals a ring
 // into it. The ring fills with the OpenCode Go 5-hour used share in the chat context meter's colours (brand blue,
-// warning from 80%, negative from 95%); its hover title says when it resets, and a press opens a popover in the same
-// shape as the chat figures: a title with the share, a bar, and rows for the 5-hour, weekly and monthly limits with
-// their reset times. Nothing shows while the answer isn't there (no key, no subscription, or the first fetch failed).
+// warning from 80%, negative from 95%); hovering shows an Elanor tooltip with the reset countdown and pressing opens
+// a popover in the same shape as the chat figures: a title with the share, a bar, and rows for the 5-hour, weekly and
+// monthly limits with their reset times. Nothing shows while the answer isn't there (no key, no subscription, or the
+// first fetch failed). The page's fetch carries the tab's Bearer sign-in token: Pi Roam's routes have no cookies.
 
-import { IconButton } from "@earendil-works/elanor-react";
-import { defineFacet, formatTime, Translations } from "@earendil-works/pi-roam/v1";
+import { IconButton, Tooltip } from "@earendil-works/elanor-react";
+import { defineFacet, PAGE_SIGN_IN_STORAGE, SIGN_IN_STORAGE, Translations } from "@earendil-works/pi-roam/v1";
 import { createPortal, Popover, pageHold, useMessages, usePopup } from "@earendil-works/pi-roam/v1/web";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import type { LimitsAnswer, LimitsSnapshot, LimitsWindowKind } from "./contract.ts";
+import type { LimitsAnswer, LimitsSnapshot } from "./contract.ts";
 import { clampPercent, countdown, type LimitsSemantic, semanticOf } from "./limits-format.ts";
 import { messages } from "./messages.ts";
 import { limitsPlugin } from "./plugin.ts";
@@ -18,6 +19,9 @@ const USAGE_PATH = limitsPlugin.route("usage");
 
 /** How often the page asks the server for the limits while it is visible. */
 const POLL_MS = 60_000;
+
+/** How often the countdown's "now" is recomputed (the fetch keeps its own, slower pace). */
+const TICK_MS = 15_000;
 
 /** The ring's SVG: 16 units square, the arc on radius 5.5. */
 const RING_RADIUS = 5.5;
@@ -29,23 +33,26 @@ const FOOT_SELECTOR = "[data-coding-rail-foot]";
 const INBOX_SELECTOR = "[data-coding-inbox-entry]";
 const COLLAPSE_SELECTOR = "[data-coding-rail-collapse]";
 
-/** Reset times: the 5-hour window in the clock, the week and month with their day. */
-const CLOCK: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
-const DAY_CLOCK: Intl.DateTimeFormatOptions = {
-	weekday: "short",
-	day: "numeric",
-	month: "short",
-	hour: "2-digit",
-	minute: "2-digit",
-	hourCycle: "h23",
-};
-
 /**
- * The plugin's adopted stylesheet: the slot takes no box; the ring and bar use the chat context meter's tokens; the
- * popover follows the chat figures' popover (secondary figures, a coloured bar, rows with dots and tabular numerals).
+ * The plugin's adopted stylesheet: the slot takes no box; the rail button keeps the rail's own fill and touch sizes
+ * (the built-in rules are direct-child selectors, which the span stops matching); the ring and bar use the chat
+ * context meter's tokens; the popover follows the chat figures' popover (secondary figures, a coloured bar, rows with
+ * dots and tabular numerals).
  */
 const STYLE = `
 [${HOST_ATTR}] { display: contents; }
+
+[${HOST_ATTR}] > [data-icon-button]::before {
+	inline-size: var(--semantic-dimension-size-small);
+	block-size: var(--semantic-dimension-size-small);
+}
+
+@media (width < 48rem) {
+	[${HOST_ATTR}] > [data-icon-button] {
+		block-size: var(--semantic-dimension-size-medium);
+		inline-size: var(--semantic-dimension-size-medium);
+	}
+}
 
 [data-umarahzamy-limits-ring] {
 	display: block;
@@ -59,13 +66,15 @@ const STYLE = `
 [data-umarahzamy-limits-ring] [data-limits-fill][data-semantic="negative"] { stroke: var(--semantic-color-border-negative); }
 
 [data-umarahzamy-limits-popup] {
-	display: flex;
-	flex-direction: column;
-	gap: var(--semantic-dimension-space-gap-small);
 	min-inline-size: calc(5 * var(--semantic-dimension-size-x-large));
 	font: var(--semantic-typography-ui-secondary);
 	letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
 	font-variant-numeric: tabular-nums;
+}
+[data-limits-details] {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
 }
 [data-umarahzamy-limits-popup] [data-limits-head] {
 	display: flex;
@@ -124,10 +133,10 @@ const STYLE = `
 
 @media (forced-colors: active) {
 	[data-umarahzamy-limits-ring] [data-limits-track] { stroke: CanvasText; }
-	[data-umarahzamy-limits-ring] [data-limits-fill] { stroke: Highlight; }
+	[data-umarahzamy-limits-ring] [data-limits-fill][data-semantic] { stroke: Highlight; forced-color-adjust: none; }
 	[data-umarahzamy-limits-popup] [data-limits-bar-track] { fill: CanvasText; }
-	[data-umarahzamy-limits-popup] [data-limits-bar-fill] { fill: Highlight; }
-	[data-umarahzamy-limits-popup] [data-limits-dot] { background: Highlight; }
+	[data-umarahzamy-limits-popup] [data-limits-bar-fill][data-semantic] { fill: Highlight; forced-color-adjust: none; }
+	[data-umarahzamy-limits-popup] [data-limits-dot][data-semantic] { background: Highlight; forced-color-adjust: none; }
 }
 `;
 
@@ -146,25 +155,40 @@ function isShown(element: HTMLElement): boolean {
 	return typeof element.checkVisibility === "function" ? element.checkVisibility() : element.isConnected;
 }
 
+/** The tab's sign-in token, as Pi Roam's page keeps it for its HTTP requests (no cookie). */
+function pageToken(): string | null {
+	return sessionStorage.getItem(PAGE_SIGN_IN_STORAGE) ?? localStorage.getItem(SIGN_IN_STORAGE);
+}
+
 /** The usage answer, fetched on mount, when the page becomes visible again and every minute; a last good snapshot
- * stays through a failed refresh. */
+ * stays through a failed refresh, and an unavailable answer (no key, refused key) clears it. */
 function useUsage(): { readonly snapshot: LimitsSnapshot | undefined; readonly refresh: () => void } {
 	const [state, setState] = useState<{ readonly snapshot: LimitsSnapshot | undefined }>({ snapshot: undefined });
 	const running = useRef<AbortController | undefined>(undefined);
 	const refresh = useCallback(() => {
+		const token = pageToken();
+		if (token === null) {
+			setState({ snapshot: undefined });
+			return;
+		}
 		running.current?.abort();
 		const controller = new AbortController();
 		running.current = controller;
 		void (async () => {
 			try {
 				const response = await fetch(USAGE_PATH, {
-					credentials: "same-origin",
-					headers: { accept: "application/json" },
+					headers: { accept: "application/json", authorization: `Bearer ${token}` },
 					signal: controller.signal,
 				});
+				if (controller.signal.aborted) return;
+				if (!response.ok) {
+					if (response.status === 401 || response.status === 403) setState({ snapshot: undefined });
+					return;
+				}
 				const answer = (await response.json()) as LimitsAnswer;
 				if (controller.signal.aborted) return;
 				if (answer.kind === "ok") setState({ snapshot: answer.snapshot });
+				else if (answer.kind === "unavailable") setState({ snapshot: undefined });
 			} catch {
 				// A failed refresh keeps what showed; with nothing yet the ring stays hidden.
 			}
@@ -213,15 +237,9 @@ function LimitsRing({ percent, semantic }: { readonly percent: number; readonly 
 	);
 }
 
-/** The reset's absolute local time: the clock for the 5-hour window, day and clock for the week and month. */
-function resetTime(kind: LimitsWindowKind, resetsAt: string): string {
-	return formatTime(resetsAt, kind === "session" ? CLOCK : DAY_CLOCK);
-}
-
 /** The popover's content: the source and 5-hour share, its bar, then each window's share and reset. */
-function LimitsDetails({ snapshot }: { readonly snapshot: LimitsSnapshot }) {
+function LimitsDetails({ snapshot, now }: { readonly snapshot: LimitsSnapshot; readonly now: number }) {
 	const { t } = useMessages(messages);
-	const now = Date.now();
 	const session = snapshot.windows.find((window) => window.kind === "session") ?? snapshot.windows[0];
 	const sessionPercent = session === undefined ? 0 : clampPercent(session.usedPercent);
 	return (
@@ -256,8 +274,8 @@ function LimitsDetails({ snapshot }: { readonly snapshot: LimitsSnapshot }) {
 								<dd>{t("used", percent)}</dd>
 							</div>
 							<div data-limits-reset={window.kind}>
-								<dt>{t("resetsIn")}</dt>
-								<dd>{t("resetAt", until, resetTime(window.kind, window.resetsAt))}</dd>
+								<dt>{t("resets")}</dt>
+								<dd>{t("resetAt", until, window.resetsAt, window.kind !== "session")}</dd>
 							</div>
 						</Fragment>
 					);
@@ -272,32 +290,51 @@ function LimitsButton() {
 	const { t } = useMessages(messages);
 	const { snapshot, refresh } = useUsage();
 	const popup = usePopup();
+	const [now, setNow] = useState(() => Date.now());
+	useEffect(() => {
+		const timer = window.setInterval(() => setNow(Date.now()), TICK_MS);
+		return () => window.clearInterval(timer);
+	}, []);
 	useEffect(() => {
 		if (popup.open) refresh();
 	}, [popup.open, refresh]);
+	// A cleared snapshot (no key, refused key) closes an open popover, so a later answer doesn't reopen it.
+	useEffect(() => {
+		if (snapshot === undefined && popup.open) popup.onOpenChange(false);
+	}, [snapshot, popup]);
 	if (snapshot === undefined) return null;
 	const session = snapshot.windows.find((window) => window.kind === "session") ?? snapshot.windows[0];
 	if (session === undefined) return null;
 	const percent = clampPercent(session.usedPercent);
-	const until = countdown(Date.parse(session.resetsAt), Date.now());
+	const until = countdown(Date.parse(session.resetsAt), now);
 	return (
 		<Popover.Root popup={popup}>
-			<Popover.Trigger
-				render={
-					<IconButton
-						aria-label={t("buttonLabel", session.label, percent, until)}
-						data-umarahzamy-limits=""
-						density="compact"
-						title={t("tip", percent, until)}
-					/>
-				}
-			>
-				<LimitsRing percent={percent} semantic={semanticOf(percent)} />
-			</Popover.Trigger>
+			<Tooltip.Root>
+				<Popover.Trigger
+					render={
+						<Tooltip.Trigger
+							render={
+								<IconButton
+									aria-label={t("buttonLabel", session.label, percent, until)}
+									data-umarahzamy-limits=""
+									density="compact"
+								/>
+							}
+						>
+							<LimitsRing percent={percent} semantic={semanticOf(percent)} />
+						</Tooltip.Trigger>
+					}
+				/>
+				<Tooltip.Portal>
+					<Tooltip.Positioner side="top" sideOffset={4}>
+						<Tooltip.Popup data-umarahzamy-limits-tip="">{t("tip", percent, until)}</Tooltip.Popup>
+					</Tooltip.Positioner>
+				</Tooltip.Portal>
+			</Tooltip.Root>
 			<Popover.Portal>
 				<Popover.Positioner align="start" side="top" sideOffset={4}>
 					<Popover.Popup data-umarahzamy-limits-popup="">
-						<LimitsDetails snapshot={snapshot} />
+						<LimitsDetails now={now} snapshot={snapshot} />
 					</Popover.Popup>
 				</Popover.Positioner>
 			</Popover.Portal>

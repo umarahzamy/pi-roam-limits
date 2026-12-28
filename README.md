@@ -3,7 +3,7 @@
 Shows the **OpenCode Go** 5-hour usage limit as a small ring in the coding rail, immediately before **Inbox**.
 
 - The ring fills with the 5-hour used share (0–100%) in the chat context meter's colours: brand blue below 80%, warning from 80%, negative from 95%.
-- Hovering the ring shows its used share and when it resets; pressing it opens a popover in the same shape as the chat's context figure popover, listing the 5-hour, weekly and monthly limits with their next reset times.
+- Hovering the ring shows a tooltip with its used share and reset countdown; pressing it opens a popover in the same shape as the chat's context figure popover, listing the 5-hour, weekly and monthly limits with their next reset times.
 - The server reads `OPENCODE_API_KEY` from its environment and calls `GET https://opencode.ai/zen/go/v1/usage`; the key never reaches the page.
 - It shows nothing while there is no key, no OpenCode Go subscription, or the first fetch failed. It is for OpenCode Go for now; the page draws whatever windows a source answers, so another endpoint is another server adapter.
 
