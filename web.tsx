@@ -1,21 +1,43 @@
 // The limits plugin on the page: a page hold inserts a slot before the coding rail's Inbox entry and portals a ring
-// into it. The ring fills with the OpenCode Go 5-hour used share in the chat context meter's colours (brand blue,
-// warning from 80%, negative from 95%); hovering shows an Elanor tooltip with the reset countdown and pressing opens
-// a popover in the same shape as the chat figures: a title with the share, a bar, and rows for the 5-hour, weekly and
-// monthly limits with their reset times. Each window's dot keeps its own colour (5-hour brand blue, weekly and
-// monthly two of the context cost figure's data-viz colours), so the three rows never look alike even at the same
-// threshold. While the first answer is on its way an empty track ring holds the slot; once it settles, nothing shows
-// if there is no answer (no key, no subscription, or the fetch failed). The page's fetch carries the tab's Bearer
-// sign-in token: Pi Roam's routes have no cookies.
+// into it. The ring always stays in the rail once the rail exists: it follows the model provider used by the open
+// chat (the session's main conversation choice), or without a chat session the nearest session defaults (falling back
+// to the first offered provider). With a snapshot it fills with the source's 5-hour used share (else its first
+// window) in the chat context meter's colours; hovering shows an Elanor tooltip with the source, share and reset
+// countdown; pressing opens a popover in the same shape as the chat figures. A missing, expired or invalid key, no
+// subscription, an untracked provider or a failed fetch shows a muted ring with a "!"/"–" mark and explains the
+// problem in both the hover tooltip and the popover. The page's fetch carries the tab's Bearer sign-in token: Pi
+// Roam's routes have no cookies.
 
 import { IconButton, Tooltip } from "@earendil-works/elanor-react";
-import { defineFacet, PAGE_SIGN_IN_STORAGE, SIGN_IN_STORAGE, Translations } from "@earendil-works/pi-roam/v1";
-import { createPortal, Popover, pageHold, useMessages, usePopup } from "@earendil-works/pi-roam/v1/web";
+import {
+	defineFacet,
+	PAGE_SIGN_IN_STORAGE,
+	PI_WORKSPACE,
+	type SessionId,
+	SIGN_IN_STORAGE,
+	Translations,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
+import type { ProviderId, ProviderRows } from "@earendil-works/pi-roam/v1/providers";
+import { ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
+import {
+	createPortal,
+	Popover,
+	pageHold,
+	useHeld,
+	useMessages,
+	usePopup,
+	useWorkspace,
+} from "@earendil-works/pi-roam/v1/web";
+import { useRoute } from "@earendil-works/pi-roam/v1/web/kit";
+import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
+import { useMainConversation, useNearestDefaults, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { LimitsAnswer, LimitsSnapshot } from "./contract.ts";
 import { clampPercent, countdown, type LimitsSemantic, semanticOf } from "./limits-format.ts";
 import { messages } from "./messages.ts";
 import { limitsPlugin } from "./plugin.ts";
+import { sourceOf, VERCEL_TOKEN_PASS_SOURCE } from "./sources.ts";
 
 /** Where the server's usage route lives. */
 const USAGE_PATH = limitsPlugin.route("usage");
@@ -29,6 +51,12 @@ const TICK_MS = 15_000;
 /** The ring's SVG: 16 units square, the arc on radius 5.5. */
 const RING_RADIUS = 5.5;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+/** What a session's main conversation model reads. */
+const CHOICE_READ = ["model"] as const;
+
+/** What Pi's workspace hold reads to turn the global sentinel (`PI_WORKSPACE === ""`) into Pi's real id. */
+const PI_INFO = ["info"] as const;
 
 /** The injected slot in the coding rail's foot, and the built-in elements it sits between. */
 const HOST_ATTR = "data-umarahzamy-limits-host";
@@ -80,6 +108,12 @@ const STYLE = `
 [data-umarahzamy-limits-ring] [data-limits-fill][data-semantic="neutral"] { stroke: var(--semantic-color-background-fill-primary); }
 [data-umarahzamy-limits-ring] [data-limits-fill][data-semantic="warning"] { stroke: var(--semantic-color-border-warning); }
 [data-umarahzamy-limits-ring] [data-limits-fill][data-semantic="negative"] { stroke: var(--semantic-color-border-negative); }
+[data-umarahzamy-limits-ring] [data-limits-mark] {
+	fill: var(--semantic-color-text-secondary);
+	font-family: inherit;
+	font-size: 9px;
+	font-weight: 700;
+}
 
 [data-umarahzamy-limits-popup] {
 	min-inline-size: calc(5 * var(--semantic-dimension-size-x-large));
@@ -103,6 +137,10 @@ const STYLE = `
 	font: var(--semantic-typography-heading-app-6);
 	letter-spacing: var(--semantic-typography-heading-app-6-letter-spacing);
 	font-variant-numeric: tabular-nums;
+}
+[data-umarahzamy-limits-popup] [data-limits-message] {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
 }
 [data-umarahzamy-limits-popup] [data-limits-bar] {
 	display: block;
@@ -156,6 +194,7 @@ const STYLE = `
 @media (forced-colors: active) {
 	[data-umarahzamy-limits-ring] [data-limits-track] { stroke: CanvasText; }
 	[data-umarahzamy-limits-ring] [data-limits-fill][data-semantic] { stroke: Highlight; forced-color-adjust: none; }
+	[data-umarahzamy-limits-ring] [data-limits-mark] { fill: CanvasText; forced-color-adjust: none; }
 	[data-umarahzamy-limits-popup] [data-limits-bar-track] { fill: CanvasText; }
 	[data-umarahzamy-limits-popup] [data-limits-bar-fill][data-semantic] { fill: Highlight; forced-color-adjust: none; }
 	[data-umarahzamy-limits-popup] [data-limits-dot][data-window] { background: Highlight; forced-color-adjust: none; }
@@ -182,55 +221,124 @@ function pageToken(): string | null {
 	return sessionStorage.getItem(PAGE_SIGN_IN_STORAGE) ?? localStorage.getItem(SIGN_IN_STORAGE);
 }
 
-/** The usage answer, fetched on mount, when the page becomes visible again and every minute; a last good snapshot
- * stays through a failed refresh, and an unavailable answer (no key, refused key) clears it. `settled` turns true once
- * the first attempt has an outcome, so the loading ring shows only while that first request is in flight. */
-function useUsage(): {
-	readonly snapshot: LimitsSnapshot | undefined;
+/** Whether a wire value has the shape of a `LimitsAnswer` the page can draw. */
+function isLimitsAnswer(value: unknown): value is LimitsAnswer {
+	if (typeof value !== "object" || value === null || !("kind" in value)) return false;
+	const answer = value as Record<string, unknown>;
+	if (answer.kind === "ok") {
+		const snapshot = answer.snapshot;
+		if (typeof snapshot !== "object" || snapshot === null) return false;
+		const fields = snapshot as Record<string, unknown>;
+		if (typeof fields.source !== "string" || typeof fields.sourceLabel !== "string") return false;
+		if (!Array.isArray(fields.windows)) return false;
+		return fields.windows.every((window) => {
+			if (typeof window !== "object" || window === null) return false;
+			const item = window as Record<string, unknown>;
+			return (
+				(item.kind === "session" || item.kind === "weekly" || item.kind === "monthly") &&
+				typeof item.label === "string" &&
+				typeof item.usedPercent === "number" &&
+				(item.resetsAt === null || (typeof item.resetsAt === "string" && !Number.isNaN(Date.parse(item.resetsAt))))
+			);
+		});
+	}
+	if (answer.kind === "unavailable" || answer.kind === "error") {
+		return (
+			typeof answer.source === "string" &&
+			typeof answer.sourceLabel === "string" &&
+			typeof answer.reason === "string"
+		);
+	}
+	if (answer.kind === "untracked") return typeof answer.provider === "string";
+	return false;
+}
+
+function clientError(sourceLabel: string, reason: string): LimitsAnswer {
+	return { kind: "error", source: "", sourceLabel, reason };
+}
+
+/** The usage answer for `provider`, fetched on mount, when the page becomes visible again and every minute; a last
+ * good snapshot stays through a failed refresh, while an unavailable answer replaces it. `settled` turns true once
+ * the first attempt has an outcome, so the empty track ring shows only while that first request is in flight. */
+function useUsage(
+	provider: string | undefined,
+	providerLabel: string | undefined,
+): {
+	readonly answer: LimitsAnswer | undefined;
 	readonly settled: boolean;
 	readonly refresh: () => void;
 } {
-	const [state, setState] = useState<{ readonly snapshot: LimitsSnapshot | undefined; readonly settled: boolean }>({
-		snapshot: undefined,
-		settled: false,
-	});
+	const [state, setState] = useState<{
+		readonly provider: string | undefined;
+		readonly answer: LimitsAnswer | undefined;
+		readonly settled: boolean;
+	}>({ provider: undefined, answer: undefined, settled: false });
 	const running = useRef<AbortController | undefined>(undefined);
+	const labelRef = useRef(providerLabel);
+	labelRef.current = providerLabel;
 	const refresh = useCallback(() => {
+		running.current?.abort();
 		const token = pageToken();
-		if (token === null) {
-			setState({ snapshot: undefined, settled: true });
+		const sourceLabel = labelRef.current ?? "Limits";
+		if (provider === undefined) {
+			setState((last) =>
+				last.provider === undefined && last.answer === undefined && last.settled
+					? last
+					: { provider: undefined, answer: undefined, settled: true },
+			);
 			return;
 		}
-		running.current?.abort();
+		if (token === null) {
+			const next = clientError(sourceLabel, "unauthorized");
+			setState((last) =>
+				last.provider === provider &&
+				last.settled &&
+				last.answer?.kind === "error" &&
+				last.answer.reason === "unauthorized"
+					? last
+					: { provider, answer: next, settled: true },
+			);
+			return;
+		}
 		const controller = new AbortController();
 		running.current = controller;
+		setState((last) => (last.provider === provider ? last : { provider, answer: undefined, settled: false }));
 		void (async () => {
+			const update = (next: LimitsAnswer) => {
+				if (controller.signal.aborted) return;
+				setState((last) => {
+					if (last.provider !== provider) return last;
+					const answer = next.kind === "error" && last.answer?.kind === "ok" ? last.answer : next;
+					return { provider, answer, settled: true };
+				});
+			};
 			try {
-				const response = await fetch(USAGE_PATH, {
+				const query = new URLSearchParams({ provider });
+				const response = await fetch(`${USAGE_PATH}?${query}`, {
 					headers: { accept: "application/json", authorization: `Bearer ${token}` },
 					signal: controller.signal,
 				});
 				if (controller.signal.aborted) return;
 				if (!response.ok) {
-					setState((last) => ({
-						snapshot: response.status === 401 || response.status === 403 ? undefined : last.snapshot,
-						settled: true,
-					}));
+					const reason =
+						response.status === 401 || response.status === 403 ? "unauthorized" : `page-http-${response.status}`;
+					update(clientError(sourceLabel, reason));
 					return;
 				}
-				const answer = (await response.json()) as LimitsAnswer;
+				let answer: unknown;
+				try {
+					answer = await response.json();
+				} catch {
+					if (!controller.signal.aborted) update(clientError(sourceLabel, "malformed"));
+					return;
+				}
 				if (controller.signal.aborted) return;
-				setState((last) => ({
-					snapshot:
-						answer.kind === "ok" ? answer.snapshot : answer.kind === "unavailable" ? undefined : last.snapshot,
-					settled: true,
-				}));
+				update(isLimitsAnswer(answer) ? answer : clientError(sourceLabel, "malformed"));
 			} catch {
-				// A failed refresh keeps what showed; with nothing yet the ring stays hidden.
-				if (!controller.signal.aborted) setState((last) => ({ snapshot: last.snapshot, settled: true }));
+				if (!controller.signal.aborted) update(clientError(sourceLabel, "network"));
 			}
 		})();
-	}, []);
+	}, [provider]);
 	useEffect(() => {
 		refresh();
 		const timer = window.setInterval(() => {
@@ -246,7 +354,9 @@ function useUsage(): {
 			running.current?.abort();
 		};
 	}, [refresh]);
-	return { snapshot: state.snapshot, settled: state.settled, refresh };
+	if (provider === undefined) return { answer: undefined, settled: true, refresh };
+	if (state.provider !== provider) return { answer: undefined, settled: false, refresh };
+	return { answer: state.answer, settled: state.settled, refresh };
 }
 
 /** The 5-hour limit as a ring: the used share filled from the top, in the context meter's colour band. */
@@ -271,6 +381,27 @@ function LimitsRing({ percent, semantic }: { readonly percent: number; readonly 
 				/>
 			) : null}
 		</svg>
+	);
+}
+
+/** A settled ring without a snapshot: the empty track plus a mark (`!` for a problem, `–` for no tracked source). */
+function LimitsMutedRing({ mark }: { readonly mark: "!" | "–" }) {
+	return (
+		<svg aria-hidden="true" data-limits-muted="" data-umarahzamy-limits-ring="" viewBox="0 0 16 16">
+			<circle cx="8" cy="8" data-limits-track="" fill="none" r={RING_RADIUS} strokeWidth="2" />
+			<text data-limits-mark="" textAnchor="middle" x="8" y="11.5">
+				{mark}
+			</text>
+		</svg>
+	);
+}
+
+/** Holds the slot with an empty track while the provider selection or the first usage answer is loading. */
+function LimitsPlaceholder() {
+	return (
+		<span aria-hidden="true" data-umarahzamy-limits-placeholder="">
+			<LimitsRing percent={0} semantic="neutral" />
+		</span>
 	);
 }
 
@@ -300,7 +431,7 @@ function LimitsDetails({ snapshot, now }: { readonly snapshot: LimitsSnapshot; r
 			<dl data-limits-rows="">
 				{snapshot.windows.map((window) => {
 					const percent = clampPercent(window.usedPercent);
-					const until = countdown(Date.parse(window.resetsAt), now);
+					const until = window.resetsAt === null ? null : countdown(Date.parse(window.resetsAt), now);
 					return (
 						<Fragment key={window.kind}>
 							<div data-limits-row={window.kind}>
@@ -312,7 +443,11 @@ function LimitsDetails({ snapshot, now }: { readonly snapshot: LimitsSnapshot; r
 							</div>
 							<div data-limits-reset={window.kind}>
 								<dt>{t("resets")}</dt>
-								<dd>{t("resetAt", until, window.resetsAt, window.kind !== "session")}</dd>
+								<dd>
+									{window.resetsAt === null || until === null
+										? t("startsOnFirstRequest")
+										: t("resetAt", until, window.resetsAt, window.kind !== "session")}
+								</dd>
 							</div>
 						</Fragment>
 					);
@@ -322,39 +457,152 @@ function LimitsDetails({ snapshot, now }: { readonly snapshot: LimitsSnapshot; r
 	);
 }
 
+/** The model provider chosen for the rail: loading, or a provider id (undefined when none is chosen) and its name. */
+type ProviderSelection =
+	| { readonly kind: "loading" }
+	| { readonly kind: "ready"; readonly provider: string | undefined; readonly providerLabel: string | undefined };
+
+const LOADING_SELECTION: ProviderSelection = { kind: "loading" };
+
+function providerLabelOf(rows: readonly ProviderRows[] | undefined, provider: string | undefined): string | undefined {
+	if (rows === undefined || provider === undefined) return undefined;
+	const row = rows.find((one) => one.provider === provider);
+	const name = row?.name.trim() || row?.providerName.trim();
+	return name === "" ? undefined : name;
+}
+
+/** The first provider from the end with a model, as a start composer picks when no default is set. */
+function firstOfferedProvider(rows: readonly ProviderRows[] | undefined): ProviderId | undefined {
+	if (rows === undefined) return undefined;
+	for (let index = rows.length - 1; index >= 0; index -= 1) {
+		const row = rows[index];
+		if (row !== undefined && row.models.length > 0) return row.provider;
+	}
+	return undefined;
+}
+
 /** The rail's ring button and popover, drawn into the injected slot. */
-function LimitsButton() {
+function LimitsRail({ selection }: { readonly selection: ProviderSelection }) {
 	const { t } = useMessages(messages);
-	const { snapshot, settled, refresh } = useUsage();
+	const provider = selection.kind === "ready" ? selection.provider : undefined;
+	const providerLabel = selection.kind === "ready" ? selection.providerLabel : undefined;
+	const { answer, settled, refresh } = useUsage(provider, providerLabel);
 	const popup = usePopup();
+	const wasOpen = useRef(false);
 	const [now, setNow] = useState(() => Date.now());
 	useEffect(() => {
 		const timer = window.setInterval(() => setNow(Date.now()), TICK_MS);
 		return () => window.clearInterval(timer);
 	}, []);
 	useEffect(() => {
-		if (popup.open) refresh();
+		if (popup.open && !wasOpen.current) refresh();
+		wasOpen.current = popup.open;
 	}, [popup.open, refresh]);
-	// A cleared snapshot (no key, refused key) closes an open popover, so a later answer doesn't reopen it.
-	useEffect(() => {
-		if (snapshot === undefined && popup.open) popup.onOpenChange(false);
-	}, [snapshot, popup]);
-	if (snapshot === undefined) {
-		// While the first answer is on its way, an empty track ring holds the slot (the context meter's own loading
-		// look); without an answer after that, nothing shows.
-		if (!settled) {
-			return (
-				<span aria-hidden="true" data-umarahzamy-limits-placeholder="">
-					<LimitsRing percent={0} semantic="neutral" />
-				</span>
-			);
+
+	const describeProblem = (sourceId: string | undefined, sourceLabel: string, reason: string): string => {
+		const source = sourceId === undefined || sourceId === "" ? undefined : sourceOf(sourceId);
+		switch (reason) {
+			case "missing-key":
+				return t("missingKey", source?.envVar ?? "the API key");
+			case "expired-key":
+				return t("expiredKey", source?.keyConsole ?? sourceLabel);
+			case "invalid-key":
+				return t("invalidKey", source?.envVar ?? "the API key");
+			case "no-subscription":
+				return t("noSubscription", source?.planLabel ?? sourceLabel);
+			case "forbidden":
+				return source?.id === VERCEL_TOKEN_PASS_SOURCE.id ? t("forbiddenVercel") : t("forbidden");
+			case "balance-unavailable":
+				return t("balanceUnavailable");
+			case "no-token-pass":
+				return t("noTokenPass");
+			case "timeout":
+				return t("timeout");
+			case "network":
+				return t("networkError");
+			case "unauthorized":
+				return t("unauthorized");
+			case "malformed":
+				return t("malformed");
+			default: {
+				const status = reason.startsWith("http-")
+					? Number(reason.slice(5))
+					: reason.startsWith("page-http-")
+						? Number(reason.slice(10))
+						: Number.NaN;
+				return Number.isFinite(status) ? t("httpError", status) : t("malformed");
+			}
 		}
-		return null;
+	};
+
+	const renderProblem = (source: string, message: string, state: string, mark: "!" | "–") => (
+		<Popover.Root popup={popup}>
+			<Tooltip.Root>
+				<Popover.Trigger
+					render={
+						<Tooltip.Trigger
+							render={
+								<IconButton
+									aria-label={t("problem", source, message)}
+									data-limits-state={state}
+									data-umarahzamy-limits=""
+									density="compact"
+								/>
+							}
+						>
+							<LimitsMutedRing mark={mark} />
+						</Tooltip.Trigger>
+					}
+				/>
+				<Tooltip.Portal>
+					<Tooltip.Positioner side="top" sideOffset={4}>
+						<Tooltip.Popup data-umarahzamy-limits-tip="">{t("problem", source, message)}</Tooltip.Popup>
+					</Tooltip.Positioner>
+				</Tooltip.Portal>
+			</Tooltip.Root>
+			<Popover.Portal>
+				<Popover.Positioner align="start" side="top" sideOffset={4}>
+					<Popover.Popup data-umarahzamy-limits-popup="">
+						<section data-limits-details="">
+							<header data-limits-head="">
+								<Popover.Title>{source}</Popover.Title>
+							</header>
+							<p data-limits-message="">{message}</p>
+						</section>
+					</Popover.Popup>
+				</Popover.Positioner>
+			</Popover.Portal>
+		</Popover.Root>
+	);
+
+	if (selection.kind === "loading") return <LimitsPlaceholder />;
+	if (provider === undefined) {
+		return renderProblem("Limits", t("noProvider"), "untracked", "–");
 	}
+	if (!settled || answer === undefined) return <LimitsPlaceholder />;
+	if (answer.kind === "untracked") {
+		return renderProblem(providerLabel ?? "Limits", t("untracked"), "untracked", "–");
+	}
+	if (answer.kind !== "ok") {
+		const sourceLabel = answer.source === "" ? (providerLabel ?? "Limits") : answer.sourceLabel;
+		const message = describeProblem(answer.source, sourceLabel, answer.reason);
+		return renderProblem(sourceLabel, message, answer.kind, "!");
+	}
+	const snapshot = answer.snapshot;
 	const session = snapshot.windows.find((window) => window.kind === "session") ?? snapshot.windows[0];
-	if (session === undefined) return null;
+	if (session === undefined) {
+		const sourceLabel = snapshot.sourceLabel === "" ? (providerLabel ?? "Limits") : snapshot.sourceLabel;
+		return renderProblem(sourceLabel, t("malformed"), "error", "!");
+	}
 	const percent = clampPercent(session.usedPercent);
-	const until = countdown(Date.parse(session.resetsAt), now);
+	const buttonLabel =
+		session.resetsAt === null
+			? t("buttonLabelUnstarted", snapshot.sourceLabel, session.label, percent)
+			: t("buttonLabel", snapshot.sourceLabel, session.label, percent, countdown(Date.parse(session.resetsAt), now));
+	const tip =
+		session.resetsAt === null
+			? t("tipUnstarted", snapshot.sourceLabel, session.label, percent)
+			: t("tip", snapshot.sourceLabel, session.label, percent, countdown(Date.parse(session.resetsAt), now));
 	return (
 		<Popover.Root popup={popup}>
 			<Tooltip.Root>
@@ -363,7 +611,8 @@ function LimitsButton() {
 						<Tooltip.Trigger
 							render={
 								<IconButton
-									aria-label={t("buttonLabel", session.label, percent, until)}
+									aria-label={buttonLabel}
+									data-limits-state="ok"
 									data-umarahzamy-limits=""
 									density="compact"
 								/>
@@ -375,7 +624,7 @@ function LimitsButton() {
 				/>
 				<Tooltip.Portal>
 					<Tooltip.Positioner side="top" sideOffset={4}>
-						<Tooltip.Popup data-umarahzamy-limits-tip="">{t("tip", percent, until)}</Tooltip.Popup>
+						<Tooltip.Popup data-umarahzamy-limits-tip="">{tip}</Tooltip.Popup>
 					</Tooltip.Positioner>
 				</Tooltip.Portal>
 			</Tooltip.Root>
@@ -388,6 +637,68 @@ function LimitsButton() {
 			</Popover.Portal>
 		</Popover.Root>
 	);
+}
+
+/** The open chat's provider: the main conversation's model choice, else the session's nearest default/offered. */
+function SessionProvider({ session }: { readonly session: SessionId }) {
+	const main = useMainConversation(session);
+	const conversation = main.kind === "ready" ? main.main : undefined;
+	const choice = useHeld(
+		ConversationChoice,
+		conversation === undefined ? undefined : { session, conversation },
+		CHOICE_READ,
+	);
+	const defaults = useNearestDefaults(session);
+	const offered = useSessionModels(session, "own");
+	if (main.kind === "loading" || (conversation !== undefined && choice.kind === "loading")) {
+		return <LimitsRail selection={LOADING_SELECTION} />;
+	}
+	const rows = offered.kind === "ready" ? offered.rows : undefined;
+	const chosen = choice.kind === "ready" ? choice.held.data.model?.provider : undefined;
+	const fallback =
+		(defaults.kind === "ready" ? defaults.defaults?.model?.provider : undefined) ?? firstOfferedProvider(rows);
+	const provider = chosen ?? fallback;
+	const providerLabel = providerLabelOf(rows, provider);
+	if (
+		(provider === undefined && (defaults.kind === "loading" || offered.kind === "loading")) ||
+		(provider !== undefined && providerLabel === undefined && offered.kind === "loading")
+	) {
+		return <LimitsRail selection={LOADING_SELECTION} />;
+	}
+	return <LimitsRail selection={{ kind: "ready", provider, providerLabel }} />;
+}
+
+/** Without an open chat session: the nearest session defaults, else the first provider offered there. */
+function DefaultProvider({ workspace }: { readonly workspace: WorkspaceId }) {
+	const defaults = useNearestDefaults(workspace);
+	const offered = useSessionModels(workspace, "new");
+	if (defaults.kind === "loading" || offered.kind === "loading") {
+		return <LimitsRail selection={LOADING_SELECTION} />;
+	}
+	const rows = offered.kind === "ready" ? offered.rows : undefined;
+	const provider =
+		(defaults.kind === "ready" ? defaults.defaults?.model?.provider : undefined) ?? firstOfferedProvider(rows);
+	return <LimitsRail selection={{ kind: "ready", provider, providerLabel: providerLabelOf(rows, provider) }} />;
+}
+
+/** Picks the provider source: a session's open chat provider, else the nearest default provider at the workspace. */
+function ProviderGate({ workspace }: { readonly workspace: WorkspaceId }) {
+	const agent = useSessionAgent(workspace as SessionId, []);
+	if (agent.kind === "loading") return <LimitsRail selection={LOADING_SELECTION} />;
+	if (agent.kind === "ready") return <SessionProvider session={workspace as SessionId} />;
+	return <DefaultProvider workspace={workspace} />;
+}
+
+/** The rail's limits control, following the address's workspace and the open session when there is one. */
+function LimitsButton() {
+	const route = useRoute();
+	// Pi's workspace id: `PI_WORKSPACE` is the "" sentinel; the page's one workspace hold turns it into the real id.
+	const pi = useWorkspace(PI_WORKSPACE, PI_INFO);
+	const routed = route.kind === "target" || route.kind === "at" ? route.target.workspace : undefined;
+	const piId = pi.kind === "ready" ? pi.held.data.info.workspace : undefined;
+	const workspace = routed ?? piId;
+	if (workspace === undefined) return <LimitsPlaceholder />;
+	return <ProviderGate key={workspace} workspace={workspace} />;
 }
 
 /** The page hold: adopts the stylesheet, keeps the slot before the coding rail's Inbox entry, portals the ring into it. */

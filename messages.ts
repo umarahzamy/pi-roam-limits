@@ -34,10 +34,36 @@ export const messages = limitsPlugin.messages({
 		/** The reset row's value: the countdown and the local time, formatted inside the language context. */
 		resetAt: (countdown: string, resetsAt: string, day: boolean) =>
 			`${countdown === "now" ? "now" : `in ${countdown}`} · ${formatTime(resetsAt, day ? DAY_CLOCK : CLOCK)}`,
-		/** The ring button's accessible name: the 5-hour limit, its used share and when it resets. */
-		buttonLabel: (label: string, percent: number, countdown: string) =>
-			`${label} limit: ${used(percent)}, ${when(countdown)}`,
-		/** The hover tooltip: its used share and when it resets. */
-		tip: (percent: number, countdown: string) => `${used(percent)} · ${when(countdown)}`,
+		/** A window the source says starts on the first request (no reset instant yet). */
+		startsOnFirstRequest: "Starts on first request",
+		/** The ring button's accessible name: source, window, used share and when it resets. */
+		buttonLabel: (source: string, label: string, percent: number, countdown: string) =>
+			`${source} · ${label} limit: ${used(percent)}, ${when(countdown)}`,
+		/** The ring button's accessible name for a window that starts on the first request. */
+		buttonLabelUnstarted: (source: string, label: string, percent: number) =>
+			`${source} · ${label} limit: ${used(percent)}, starts on first request`,
+		/** The hover tooltip: source, window, used share and when it resets. */
+		tip: (source: string, label: string, percent: number, countdown: string) =>
+			`${source} · ${label} limit: ${used(percent)} · ${when(countdown)}`,
+		/** The hover tooltip for a window that starts on the first request. */
+		tipUnstarted: (source: string, label: string, percent: number) =>
+			`${source} · ${label} limit: ${used(percent)} · starts on first request`,
+		/** A problem's hover/accessible text: source or provider, then the reason. */
+		problem: (source: string, message: string) => `${source}: ${message}`,
+		missingKey: (env: string) => `No API key — set ${env}`,
+		expiredKey: (where: string) => `API key expired — create a new key in ${where}`,
+		invalidKey: (env: string) => `API key invalid — check ${env}`,
+		noSubscription: (plan: string) => `No active ${plan}`,
+		forbidden: "This key can't read usage",
+		forbiddenVercel: "This key can't read Token Pass usage — use a standard AI Gateway key",
+		balanceUnavailable: "Couldn't read Token Pass balance right now",
+		noTokenPass: "No Token Pass data — check the key's team has an active Token Pass",
+		timeout: "Request timed out",
+		networkError: "Couldn't reach the usage service",
+		malformed: "Unexpected usage answer",
+		unauthorized: "Pi sign-in rejected",
+		httpError: (status: number) => `Usage service returned HTTP ${status}`,
+		untracked: "Limits are not tracked for this provider",
+		noProvider: "No model provider selected",
 	},
 });

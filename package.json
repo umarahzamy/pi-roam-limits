@@ -1,7 +1,7 @@
 {
 	"name": "pi-roam-limits",
-	"version": "0.1.3",
-	"description": "Shows the OpenCode Go 5-hour usage limit as a ring in the coding rail, with reset times for the 5-hour, weekly and monthly limits.",
+	"version": "0.2.0",
+	"description": "Shows coding-pass limits as a ring in the coding rail for OpenCode Go and Vercel Token Pass, following the active chat's model provider.",
 	"keywords": [
 		"pi-roam-plugin"
 	],

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { clampPercent, countdown, semanticOf } from "../limits-format.ts";
 import {
+	classifyOpenCodeFailure,
 	type FetchLike,
 	fetchOpenCodeGoUsage,
 	OPENCODE_GO_SOURCE,
@@ -11,6 +12,9 @@ import {
 } from "../limits-source.ts";
 
 /** The live answer the endpoint gave on 2026-12-28, kept as the fixture. */
+const SOURCE = { source: "opencode-go", sourceLabel: "OpenCode Go" };
+const unavailable = (reason: string) => ({ kind: "unavailable", ...SOURCE, reason });
+const failure = (reason: string) => ({ kind: "error", ...SOURCE, reason });
 const LIVE = {
 	usage: {
 		rolling: { status: "ok", percent: 9, resetsAt: "2026-12-28T13:45:56.000Z" },
@@ -119,29 +123,78 @@ test("fetches the usage with the bearer key and answers a snapshot", async () =>
 	assert.equal(JSON.stringify(answer).includes("oc_test_key"), false);
 });
 
-test("reports a missing key, an unauthorized key, an HTTP failure, a network failure and a malformed body", async () => {
+test("classifies OpenCode's 401 and 403 bodies: expired, invalid, no subscription, forbidden", () => {
+	const expiredBody = {
+		error: {
+			type: "authentication_error",
+			code: "api_key_expired",
+			message:
+				"This API key has expired. Create a new API key in OpenCode Console and replace it in your client or secret store. Signing in again will not renew this key.",
+		},
+	};
+	const invalidBody = { type: "error", error: { type: "AuthError", message: "Unauthorized" } };
+	const invalidModelsBody = { error: { type: "authentication_error", message: "Invalid credential" } };
+	const noSubBody = {
+		error: { type: "permission_error", message: "This workspace does not have an active OpenCode Go subscription." },
+	};
+	const plainForbidden = { error: { type: "permission_error", message: "Forbidden" } };
+	assert.deepEqual(classifyOpenCodeFailure(401, expiredBody), { kind: "unavailable", reason: "expired-key" });
+	assert.deepEqual(classifyOpenCodeFailure(401, invalidBody), { kind: "unavailable", reason: "invalid-key" });
+	assert.deepEqual(classifyOpenCodeFailure(401, invalidModelsBody), { kind: "unavailable", reason: "invalid-key" });
+	assert.deepEqual(classifyOpenCodeFailure(401, undefined), { kind: "unavailable", reason: "invalid-key" });
+	assert.deepEqual(classifyOpenCodeFailure(403, noSubBody), { kind: "unavailable", reason: "no-subscription" });
+	assert.deepEqual(classifyOpenCodeFailure(403, plainForbidden), { kind: "unavailable", reason: "forbidden" });
+	assert.deepEqual(
+		classifyOpenCodeFailure(403, {
+			error: { type: "permission_error", message: "This key explains no permissions" },
+		}),
+		{ kind: "unavailable", reason: "forbidden" },
+	);
+	assert.deepEqual(classifyOpenCodeFailure(500, undefined), { kind: "error", reason: "http-500" });
+});
+
+test("reports a missing key, expired/invalid keys, no subscription, HTTP/network failures and malformed bodies", async () => {
 	let calls = 0;
 	const never: FetchLike = async () => {
 		calls += 1;
 		return { ok: true, status: 200, json: async () => LIVE };
 	};
-	assert.deepEqual(await fetchOpenCodeGoUsage("  ", never, signal), { kind: "unavailable", reason: "missing-key" });
+	assert.deepEqual(await fetchOpenCodeGoUsage("  ", never, signal), unavailable("missing-key"));
 	assert.equal(calls, 0);
-	assert.deepEqual(
-		await fetchOpenCodeGoUsage(
-			"key",
-			fakeFetch(async () => ({ ok: false, status: 401 })),
-			signal,
-		),
-		{ kind: "unavailable", reason: "http-401" },
-	);
+
+	const expired: FetchLike = async () => ({
+		ok: false,
+		status: 401,
+		json: async () => ({
+			error: {
+				type: "authentication_error",
+				code: "api_key_expired",
+				message: "This API key has expired. Create a new API key in OpenCode Console.",
+			},
+		}),
+	});
+	assert.deepEqual(await fetchOpenCodeGoUsage("key", expired, signal), unavailable("expired-key"));
+
+	const invalid: FetchLike = async () => ({
+		ok: false,
+		status: 401,
+		json: async () => ({ type: "error", error: { type: "AuthError", message: "Unauthorized" } }),
+	});
+	assert.deepEqual(await fetchOpenCodeGoUsage("key", invalid, signal), unavailable("invalid-key"));
+
+	const noSub: FetchLike = async () => ({
+		ok: false,
+		status: 403,
+		json: async () => ({ error: { type: "permission_error", message: "No active OpenCode Go subscription" } }),
+	});
+	assert.deepEqual(await fetchOpenCodeGoUsage("key", noSub, signal), unavailable("no-subscription"));
 	assert.deepEqual(
 		await fetchOpenCodeGoUsage(
 			"key",
 			fakeFetch(async () => ({ ok: false, status: 403 })),
 			signal,
 		),
-		{ kind: "unavailable", reason: "http-403" },
+		unavailable("forbidden"),
 	);
 	assert.deepEqual(
 		await fetchOpenCodeGoUsage(
@@ -149,7 +202,7 @@ test("reports a missing key, an unauthorized key, an HTTP failure, a network fai
 			fakeFetch(async () => ({ ok: false, status: 500 })),
 			signal,
 		),
-		{ kind: "error", reason: "http-500" },
+		failure("http-500"),
 	);
 	assert.deepEqual(
 		await fetchOpenCodeGoUsage(
@@ -157,7 +210,7 @@ test("reports a missing key, an unauthorized key, an HTTP failure, a network fai
 			fakeFetch(async () => ({ ok: true, status: 200 })),
 			signal,
 		),
-		{ kind: "error", reason: "malformed" },
+		failure("malformed"),
 	);
 	assert.deepEqual(
 		await fetchOpenCodeGoUsage(
@@ -165,19 +218,19 @@ test("reports a missing key, an unauthorized key, an HTTP failure, a network fai
 			fakeFetch(async () => ({ ok: true, status: 200, body: { usage: {} } })),
 			signal,
 		),
-		{ kind: "error", reason: "malformed" },
+		failure("malformed"),
 	);
 	const failing: FetchLike = async () => {
 		throw new Error("offline");
 	};
-	assert.deepEqual(await fetchOpenCodeGoUsage("key", failing, signal), { kind: "error", reason: "network" });
+	assert.deepEqual(await fetchOpenCodeGoUsage("key", failing, signal), failure("network"));
 	const aborted = new AbortController();
 	aborted.abort();
 	const timingOut: FetchLike = async (_url, init) => {
 		assert.equal(init.signal.aborted, true);
 		throw new DOMException("timed out", "TimeoutError");
 	};
-	assert.deepEqual(await fetchOpenCodeGoUsage("key", timingOut, aborted.signal), { kind: "error", reason: "timeout" });
+	assert.deepEqual(await fetchOpenCodeGoUsage("key", timingOut, aborted.signal), failure("timeout"));
 	const bodyAborted = new AbortController();
 	const timingOutBody: FetchLike = async () => ({
 		ok: true,
@@ -187,8 +240,5 @@ test("reports a missing key, an unauthorized key, an HTTP failure, a network fai
 			throw new DOMException("aborted", "AbortError");
 		},
 	});
-	assert.deepEqual(await fetchOpenCodeGoUsage("key", timingOutBody, bodyAborted.signal), {
-		kind: "error",
-		reason: "timeout",
-	});
+	assert.deepEqual(await fetchOpenCodeGoUsage("key", timingOutBody, bodyAborted.signal), failure("timeout"));
 });

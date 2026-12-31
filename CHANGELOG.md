@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.0]
+
+### Added
+
+- Vercel Token Pass source: the server reads `AI_GATEWAY_API_KEY` and `GET https://ai-gateway.vercel.sh/v1/credits`, mapping the active 5-hour `token_pass.window` and the monthly Token Pass allowance (`granted`/`remaining`, falling back to `window.limit × 5` since the window limit is 20% of the monthly grant) to the generic snapshot. Token Pass has no weekly window; ignored fields (`balance`, `total_used`) are never shown. HTTP 402 is parsed like 200 because a zero-credit team can still have an active Token Pass. A 403 (for example a Token Pass-scoped key that can't read `/v1/credits`) explains to use a standard AI Gateway key; `token_pass: null` says there is no active Token Pass; `remaining: null` is a retried balance error.
+- The ring follows the model provider of the open chat's main conversation; without a chat session it follows the nearest session defaults at the current workspace, else the first offered provider there. Providers without a limits source show a muted ring explaining they aren't tracked.
+- The ring stays visible after settling: missing, expired or invalid keys, no subscription, untracked providers and failures show a muted ring with a mark (`!` or `–`) and explain the problem in both the hover tooltip and the popover.
+- OpenCode's 401/403 bodies are classified: a 401 with `api_key_expired` (or "expired") says the key expired and where to create a new one; other 401s say the key is invalid; a 403 mentioning a subscription/plan says there is no active OpenCode Go subscription; other 403s say the key can't read usage.
+
+### Changed
+
+- `GET /x/umarahzamy.limits/usage` takes `?provider=<provider thing id>`, maps the provider's thing kind (`pi.providers.<type>`) to its source, and caches per source. `unavailable`/`error` answers now include `source` and `sourceLabel`, and a provider with no tracked source answers `{ kind: "untracked", provider }`.
+- Tooltips and accessible labels include the source and window name; windows without a reset instant say "Starts on first request". Unavailable answers no longer close an open popover, and a failed refresh still keeps the last good snapshot.
+
 ## [0.1.3]
 
 ### Changed
