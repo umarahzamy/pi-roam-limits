@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.1]
+
+### Fixed
+
+- API keys (`OPENCODE_API_KEY`, `AI_GATEWAY_API_KEY`) are now followed from Pi's login shell environment (`pi.shell-env`) on the server, with the server's own environment as fallback. A key sourced from shell startup files (for example `~/.exports.sh` via `~/.bashrc`) takes effect without restarting Pi; changing the followed variable clears that source's cache so the next refresh uses the new key.
+
 ## [0.3.0]
 
 ### Added

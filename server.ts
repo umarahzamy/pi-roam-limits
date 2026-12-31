@@ -1,15 +1,20 @@
 // The limits plugin on the server: one route (`GET /x/umarahzamy.limits/usage`) maps the active model provider to a
-// limits source and reads its endpoint with the source's env var from the server's environment. A short cache (15 s
-// for a snapshot, 5 min for unavailable, nothing for errors) and in-flight sharing keep a page's poll and several tabs
-// to one request per source; keys never leave the server and an error carries only a reason.
+// limits source and reads its endpoint with the source's env var. Keys follow Pi's login shell environment (through
+// `ShellVariableFollowers`) and fall back to the server process environment; a shell change clears that source's
+// cache. A short cache (15 s for a snapshot, 5 min for unavailable, nothing for errors) and in-flight sharing keep a
+// page's poll and several tabs to one request per source; keys never leave the server and an error carries only a
+// reason.
 
 import { contribute, defineFacet, type JsonValue, type ThingId } from "@earendil-works/pi-roam/v1";
 import { Http, Things } from "@earendil-works/pi-roam/v1/server";
+import { ShellVariableFollowers } from "@earendil-works/pi-roam/v1/server/shell-env";
 import type { LimitsAnswer } from "./contract.ts";
+import { resolveApiKey } from "./limits-keys.ts";
 import { fetchOpenCodeGoUsage, USAGE_TIMEOUT_MS } from "./limits-source.ts";
 import { fetchVercelTokenPassCredits } from "./limits-vercel.ts";
 import { limitsPlugin } from "./plugin.ts";
 import {
+	LIMITS_SOURCES,
 	type LimitsSource,
 	OPENCODE_GO_SOURCE,
 	providerTypeFromKind,
@@ -33,9 +38,12 @@ type SourceState = {
 	running?: Promise<LimitsAnswer>;
 };
 
-/** Fetches `source`'s limits with its env var's key. */
-function fetchSource(source: LimitsSource): Promise<LimitsAnswer> {
-	const apiKey = process.env[source.envVar] ?? "";
+/** The env vars the plugin follows from the login shell. */
+const KEY_VARIABLES: readonly string[] = LIMITS_SOURCES.map((source) => source.envVar);
+
+/** Fetches `source`'s limits with its env var's key (login shell first, else the server environment). */
+function fetchSource(source: LimitsSource, shellKeys: ReadonlyMap<string, string>): Promise<LimitsAnswer> {
+	const apiKey = resolveApiKey(source.envVar, shellKeys, process.env);
 	const signal = AbortSignal.timeout(USAGE_TIMEOUT_MS);
 	const fetchImpl = (url: string, init: { readonly headers: Record<string, string>; readonly signal: AbortSignal }) =>
 		fetch(url, init);
@@ -45,8 +53,32 @@ function fetchSource(source: LimitsSource): Promise<LimitsAnswer> {
 }
 
 export default defineFacet((host) => {
+	/** Keys last read by the shell environment plugin (`undefined`/unset entries are removed). */
+	const shellKeys = new Map<string, string>();
+	const states = new Map<string, SourceState>();
+	const forgetSourceFor = (envVar: string): void => {
+		const source = LIMITS_SOURCES.find((candidate) => candidate.envVar === envVar);
+		if (source !== undefined) states.delete(source.id);
+	};
+	contribute(host, limitsPlugin.id("variables"), (self) => {
+		const names = self.writable<readonly string[]>(KEY_VARIABLES);
+		self.contribute(ShellVariableFollowers, [
+			{
+				follower: limitsPlugin.id("variables"),
+				names,
+				changed: async (name, value) => {
+					if (value === undefined || value === "") shellKeys.delete(name);
+					else shellKeys.set(name, value);
+					forgetSourceFor(name);
+				},
+				notFollowed: async (variables) => {
+					for (const name of variables) shellKeys.delete(name);
+					for (const name of variables) forgetSourceFor(name);
+				},
+			},
+		]);
+	});
 	contribute(host, limitsPlugin.id("usage"), (self) => {
-		const states = new Map<string, SourceState>();
 		const stateOf = (id: string): SourceState => {
 			let state = states.get(id);
 			if (state === undefined) {
@@ -60,7 +92,7 @@ export default defineFacet((host) => {
 			if (!fresh && state.cached !== undefined && Date.now() - state.cached.at < cacheMs(state.cached.answer))
 				return Promise.resolve(state.cached.answer);
 			if (state.running !== undefined) return state.running;
-			const run = fetchSource(source)
+			const run = fetchSource(source, shellKeys)
 				.then((answer) => {
 					state.cached = cacheMs(answer) > 0 ? { at: Date.now(), answer } : undefined;
 					return answer;

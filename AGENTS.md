@@ -4,23 +4,25 @@
 
 - Plugin id: `umarahzamy.limits`
 - Title: `Limits`
-- Requires: `pi.coding`
+- Requires: `pi.coding`, `pi.shell-env`
 - Source: `git:github.com/umarahzamy/pi-roam-limits`
-- Server environment: `OPENCODE_API_KEY` and `AI_GATEWAY_API_KEY` (read on each server fetch; never logged, never sent to the page)
+- Server keys: `OPENCODE_API_KEY` and `AI_GATEWAY_API_KEY` — followed from Pi's login shell environment via `ShellVariableFollowers` (`pi.shell-env`) and falling back to the server process environment, resolved on each server fetch; never logged, never sent to the page. A followed variable change clears that source's cache.
 
 ## Files
 
 - `contract.ts` — `LimitsWindowKind`, `LimitsWindow`, `LimitsSnapshot`, `LimitsAnswer` (the usage route's answer).
 - `sources.ts` — source descriptors (id, label, env var, key console, plan label, covered provider types) and provider-kind mapping; shared by server and page.
+- `limits-keys.ts` — `resolveApiKey`: followed login shell key first, server environment fallback.
 - `limits-fetch.ts` — shared fetch types, error-body inspection and auth/subscription classification helpers (no provider text is surfaced verbatim).
 - `limits-format.ts` — pure helpers: `clampPercent`, `semanticOf` (context meter thresholds), `countdown`.
 - `limits-source.ts` — the OpenCode Go adapter: `parseOpenCodeGoUsage`, `classifyOpenCodeFailure`, `fetchOpenCodeGoUsage`.
 - `limits-vercel.ts` — the Vercel Token Pass adapter: `parseVercelTokenPassCredits`, `classifyVercelFailure`, `fetchVercelTokenPassCredits`.
-- `server.ts` — the usage route (`GET /x/umarahzamy.limits/usage?provider=<provider thing id>`) mapping the provider's thing kind to its source, with per-source 15 s snapshot cache, 5 min unavailable cache and in-flight sharing.
+- `server.ts` — the usage route (`GET /x/umarahzamy.limits/usage?provider=<provider thing id>`) mapping the provider's thing kind to its source, with per-source 15 s snapshot cache, 5 min unavailable cache and in-flight sharing; follows the shell environment variables as a `ShellVariableFollowers` follower and clears a source's cache when its variable changes or stops being followed.
 - `web.tsx` — the page hold: adopted stylesheet, rail-foot slot observer, provider selection (open chat's main conversation choice, else nearest defaults / first offered), ring button (snapshot or muted problem/untracked ring), hover tooltip and popover details.
 - `messages.ts` — English labels, problem wording and countdown/percentage formatting.
 - `plugin.ts` — plugin name factory; no imports from the plugin.
 - `test/limits.test.ts` — pure tests for formatting, thresholds, OpenCode parsing/classification/fetching.
+- `test/keys.test.ts` — pure tests for shell-env key precedence and fallback.
 - `test/vercel.test.ts` — pure tests for Vercel credits parsing/classification/fetching, plus provider-kind/source mapping.
 - `docs/limits-contract.md` — route, source mapper, DOM anchors, CSP and popup contract.
 
@@ -57,6 +59,7 @@
   - Reset time shows countdown (at most two units) plus local clock (5-hour) or weekday/day/month and clock (weekly, monthly), formatted inside the message catalog so the Pi language's formats apply.
   - Refresh on provider change/mount, on `visibilitychange` to visible, every 60 s while visible, and when the popover opens; a failed `error` refresh keeps the last good snapshot; `unavailable` replaces it; an open popover stays open showing the new answer/problem. Until the first request settles, an `aria-hidden` placeholder (`[data-umarahzamy-limits-placeholder]`, same 24 px / narrow 40 px box) shows the empty track ring (`LimitsRing` at 0%).
   - A 15 s ticker recomputes the countdown text; the rail button's fill and touch sizes mirror `rail.module.css` through rules scoped to `[data-umarahzamy-limits-host] > [data-icon-button]`.
+  - Keys: a followed login-shell value (`OPENCODE_API_KEY`, `AI_GATEWAY_API_KEY`) wins over the server's `process.env`; the plugin follows both names for the server's life through `ShellVariableFollowers` and clears that source's cache (cached snapshot/unavailable/running state) when the variable changes or is reported not followed, so a key edited in startup files is picked up without restarting Pi.
 - Adding a source: add a descriptor in `sources.ts` (env var, covered provider types) and an adapter (or branch in `server.ts`) answering the same `LimitsAnswer`; the page is source-agnostic.
 
 ## Constraints

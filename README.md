@@ -12,7 +12,7 @@ Shows coding-pass usage limits as a small ring in the coding rail, immediately b
 - In the popover, each window has its own dot colour from Pi Roam's palette: 5-hour brand blue, weekly data-viz 400 (teal), monthly data-viz 700 (purple).
 - On reload, an empty track ring holds the slot while the provider and first answer load, so the icon does not pop in late.
 - Hovering the ring shows a tooltip with the source, used share and reset countdown; pressing it opens a popover in the same shape as the chat's context figure popover, listing each window's used share and next reset time (a window that starts on first request says so).
-- The server reads the keys from its environment and calls the source endpoints; keys never reach the page and never appear in reasons or logs.
+- The server reads the keys from Pi's login shell environment first (followed live through `pi.shell-env`, so a key sourced from shell startup files like `~/.exports.sh` via `~/.bashrc` takes effect without a restart), falling back to the server process environment; keys never reach the page and never appear in reasons or logs.
 - It does not modify `pi.coding`: it is a page hold that inserts a slot before the rail foot's `[data-coding-inbox-entry]` and portals the ring into it.
 
 ## Install
@@ -21,7 +21,7 @@ Shows coding-pass usage limits as a small ring in the coding rail, immediately b
 pi-roam plugin install https://github.com/umarahzamy/pi-roam-limits
 ```
 
-Set `OPENCODE_API_KEY` and/or `AI_GATEWAY_API_KEY` in the environment Pi Roam's server starts with (they are read on each refresh, so a restart picks up a new key; an unavailable answer is cached for up to 5 minutes).
+Set `OPENCODE_API_KEY` and/or `AI_GATEWAY_API_KEY` in your shell startup files (for example `source ~/.exports.sh` from `~/.bashrc` or a file it sources) or in the environment Pi Roam's server starts with. The plugin follows those variables through Pi's shell environment plugin and falls back to the server environment; changing a followed variable clears that source's cache, so the next refresh (or opening the popover) uses the new key without a restart. Without a key change, an unavailable answer is cached for up to 5 minutes.
 
 ## Develop
 

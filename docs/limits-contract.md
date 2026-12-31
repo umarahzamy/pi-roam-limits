@@ -2,7 +2,7 @@
 
 ## Overview
 
-The plugin adds a small ring before the coding rail's Inbox entry showing coding-pass limits for the active model provider: OpenCode Go (5-hour, weekly, monthly) and Vercel Token Pass (5-hour, monthly). The ring and its hover tooltip follow the provider used by the open chat's main conversation; with no chat session they follow the nearest session default provider at the current workspace, else the first provider offered there. Pressing opens a popover that lists every provider listed at the workspace (active first), each with its windows and reset times or its handled problem/untracked/loading message. It is read-only: one server route maps the provider thing's kind to a source, reads the source's endpoint with the server env key, and the page holds the ring in the rail foot.
+The plugin adds a small ring before the coding rail's Inbox entry showing coding-pass limits for the active model provider: OpenCode Go (5-hour, weekly, monthly) and Vercel Token Pass (5-hour, monthly). The ring and its hover tooltip follow the provider used by the open chat's main conversation; with no chat session they follow the nearest session default provider at the current workspace, else the first provider offered there. Pressing opens a popover that lists every provider listed at the workspace (active first), each with its windows and reset times or its handled problem/untracked/loading message. It is read-only: one server route maps the provider thing's kind to a source, reads the source's endpoint with the key followed from Pi's login shell environment (falling back to the server process environment), and the page holds the ring in the rail foot.
 
 ## Server route
 
@@ -38,7 +38,7 @@ The server reads the provider thing's kind with `Things.kindOf`, takes the suffi
 { "kind": "untracked", "provider": "<provider thing id>" }
 ```
 
-- Keys (`OPENCODE_API_KEY`, `AI_GATEWAY_API_KEY`) are read on each server fetch; they never appear in the answer, an error reason or a log. A missing key makes no request.
+- Keys (`OPENCODE_API_KEY`, `AI_GATEWAY_API_KEY`) are resolved on each server fetch: the login shell's value followed through `ShellVariableFollowers` (`pi.shell-env`) wins, else the server process environment, else empty. A followed variable change or `notFollowed` clears that source's cache (snapshot, unavailable and in-flight state), so a key edited in shell startup files takes effect without a server restart. They never appear in the answer, an error reason or a log. A missing key makes no request.
 - Timeout is 10 s (`AbortSignal.timeout`); `signal.aborted` after a fetch rejection is reported as `timeout`, otherwise `network`.
 - An `error` answer isn't cached; the page keeps showing its last good snapshot. An `unavailable` answer replaces it; an open popover stays open and explains the new answer.
 
@@ -158,6 +158,7 @@ A second source is another adapter answering the same `LimitsAnswer` plus a `sou
 ## Tests and manual checks
 
 `test/limits.test.ts` covers clamping, semantic bands (80/95 thresholds), countdown wording, live OpenCode payload mapping, malformed OpenCode payloads, bearer header, missing/expired/invalid/no-subscription/forbidden/HTTP/network/timeout (fetch and body read)/malformed reasons, and that keys never appear in answers.
+`test/keys.test.ts` covers login-shell-over-server-env precedence and fallback for empty/missing keys.
 `test/vercel.test.ts` covers active/idle/Plus Token Pass mapping, granted fallback, clamping, numeric-string amounts, null balance/no subscription/malformed bodies, 401/402/403/500 classification, bearer header, timeouts/network, key non-leakage, and provider-kind/source mapping.
 
 Manual checks in a running Pi Roam:
