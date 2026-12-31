@@ -31,6 +31,7 @@ export const messages = limitsPlugin.messages({
 	en: {
 		used,
 		resets: "Resets",
+		loading: "Loading…",
 		/** The reset row's value: the countdown and the local time, formatted inside the language context. */
 		resetAt: (countdown: string, resetsAt: string, day: boolean) =>
 			`${countdown === "now" ? "now" : `in ${countdown}`} · ${formatTime(resetsAt, day ? DAY_CLOCK : CLOCK)}`,

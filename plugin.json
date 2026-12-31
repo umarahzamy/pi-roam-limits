@@ -1,7 +1,7 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "umarahzamy.limits",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"title": "Limits",
 	"description": "Shows coding-pass limits as a ring in the coding rail for OpenCode Go and Vercel Token Pass, following the active chat's model provider.",
 	"requires": ["pi.coding"]

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.0]
+
+### Added
+
+- The popover lists every provider listed at the workspace (active provider first), each with its own limits details or its handled problem/untracked message, while the ring and hover tooltip stay tied to the session/default provider. Multiple sources such as OpenCode Go and Vercel Token Pass now show together; sections are separated by a border and fetched when the popover opens.
+
 ## [0.2.0]
 
 ### Added

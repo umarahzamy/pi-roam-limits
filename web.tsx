@@ -32,7 +32,7 @@ import {
 import { useRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import { useMainConversation, useNearestDefaults, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LimitsAnswer, LimitsSnapshot } from "./contract.ts";
 import { clampPercent, countdown, type LimitsSemantic, semanticOf } from "./limits-format.ts";
 import { messages } from "./messages.ts";
@@ -121,6 +121,15 @@ const STYLE = `
 	letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
 	font-variant-numeric: tabular-nums;
 }
+[data-umarahzamy-limits-popup] [data-limits-sources] {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+[data-umarahzamy-limits-popup] [data-limits-source] + [data-limits-source] {
+	border-block-start: 1px solid var(--semantic-color-border-secondary);
+	padding-block-start: var(--semantic-dimension-space-gap-medium);
+}
 [data-limits-details] {
 	display: flex;
 	flex-direction: column;
@@ -198,6 +207,7 @@ const STYLE = `
 	[data-umarahzamy-limits-popup] [data-limits-bar-track] { fill: CanvasText; }
 	[data-umarahzamy-limits-popup] [data-limits-bar-fill][data-semantic] { fill: Highlight; forced-color-adjust: none; }
 	[data-umarahzamy-limits-popup] [data-limits-dot][data-window] { background: Highlight; forced-color-adjust: none; }
+	[data-umarahzamy-limits-popup] [data-limits-source] + [data-limits-source] { border-color: CanvasText; }
 }
 `;
 
@@ -257,7 +267,34 @@ function clientError(sourceLabel: string, reason: string): LimitsAnswer {
 	return { kind: "error", source: "", sourceLabel, reason };
 }
 
-/** The usage answer for `provider`, fetched on mount, when the page becomes visible again and every minute; a last
+/** Fetches one provider's usage answer from Pi's route, turning transport/HTTP/body failures into client errors. */
+async function requestUsage(provider: string, token: string, signal: AbortSignal): Promise<LimitsAnswer> {
+	try {
+		const query = new URLSearchParams({ provider });
+		const response = await fetch(`${USAGE_PATH}?${query}`, {
+			headers: { accept: "application/json", authorization: `Bearer ${token}` },
+			signal,
+		});
+		if (signal.aborted) return clientError(provider, "network");
+		if (!response.ok) {
+			const reason =
+				response.status === 401 || response.status === 403 ? "unauthorized" : `page-http-${response.status}`;
+			return clientError(provider, reason);
+		}
+		let answer: unknown;
+		try {
+			answer = await response.json();
+		} catch {
+			return clientError(provider, signal.aborted ? "network" : "malformed");
+		}
+		if (signal.aborted) return clientError(provider, "network");
+		return isLimitsAnswer(answer) ? answer : clientError(provider, "malformed");
+	} catch {
+		return clientError(provider, "network");
+	}
+}
+
+/** The active provider's usage answer, fetched on mount, when the page becomes visible again and every minute; a last
  * good snapshot stays through a failed refresh, while an unavailable answer replaces it. `settled` turns true once
  * the first attempt has an outcome, so the empty track ring shows only while that first request is in flight. */
 function useUsage(
@@ -303,41 +340,14 @@ function useUsage(
 		const controller = new AbortController();
 		running.current = controller;
 		setState((last) => (last.provider === provider ? last : { provider, answer: undefined, settled: false }));
-		void (async () => {
-			const update = (next: LimitsAnswer) => {
-				if (controller.signal.aborted) return;
-				setState((last) => {
-					if (last.provider !== provider) return last;
-					const answer = next.kind === "error" && last.answer?.kind === "ok" ? last.answer : next;
-					return { provider, answer, settled: true };
-				});
-			};
-			try {
-				const query = new URLSearchParams({ provider });
-				const response = await fetch(`${USAGE_PATH}?${query}`, {
-					headers: { accept: "application/json", authorization: `Bearer ${token}` },
-					signal: controller.signal,
-				});
-				if (controller.signal.aborted) return;
-				if (!response.ok) {
-					const reason =
-						response.status === 401 || response.status === 403 ? "unauthorized" : `page-http-${response.status}`;
-					update(clientError(sourceLabel, reason));
-					return;
-				}
-				let answer: unknown;
-				try {
-					answer = await response.json();
-				} catch {
-					if (!controller.signal.aborted) update(clientError(sourceLabel, "malformed"));
-					return;
-				}
-				if (controller.signal.aborted) return;
-				update(isLimitsAnswer(answer) ? answer : clientError(sourceLabel, "malformed"));
-			} catch {
-				if (!controller.signal.aborted) update(clientError(sourceLabel, "network"));
-			}
-		})();
+		void requestUsage(provider, token, controller.signal).then((next) => {
+			if (controller.signal.aborted) return;
+			setState((last) => {
+				if (last.provider !== provider) return last;
+				const answer = next.kind === "error" && last.answer?.kind === "ok" ? last.answer : next;
+				return { provider, answer, settled: true };
+			});
+		});
 	}, [provider]);
 	useEffect(() => {
 		refresh();
@@ -357,6 +367,57 @@ function useUsage(
 	if (provider === undefined) return { answer: undefined, settled: true, refresh };
 	if (state.provider !== provider) return { answer: undefined, settled: false, refresh };
 	return { answer: state.answer, settled: state.settled, refresh };
+}
+
+/** One provider row as the model picker lists it, for the popover's all-listed list. */
+type ListedProvider = { readonly provider: string; readonly label: string };
+
+/** Fetches every non-active listed provider's usage while the popover is open; answers stay keyed by provider id. */
+function useListedUsage(
+	entries: readonly ListedProvider[],
+	activeProvider: string | undefined,
+): ReadonlyMap<string, LimitsAnswer> {
+	const [answers, setAnswers] = useState<ReadonlyMap<string, LimitsAnswer>>(() => new Map());
+	useEffect(() => {
+		const others = entries.filter((entry) => entry.provider !== activeProvider);
+		if (others.length === 0) return;
+		const controllers: AbortController[] = [];
+		const fetchAll = () => {
+			for (const controller of controllers) controller.abort();
+			controllers.length = 0;
+			const token = pageToken();
+			for (const entry of others) {
+				if (token === null) {
+					setAnswers((prev) => new Map(prev).set(entry.provider, clientError(entry.label, "unauthorized")));
+					continue;
+				}
+				const controller = new AbortController();
+				controllers.push(controller);
+				void requestUsage(entry.provider, token, controller.signal).then((next) => {
+					if (controller.signal.aborted) return;
+					setAnswers((prev) => {
+						const last = prev.get(entry.provider);
+						const answer = next.kind === "error" && last?.kind === "ok" ? last : next;
+						return new Map(prev).set(entry.provider, answer);
+					});
+				});
+			}
+		};
+		fetchAll();
+		const timer = window.setInterval(() => {
+			if (!document.hidden) fetchAll();
+		}, POLL_MS);
+		const visible = () => {
+			if (!document.hidden) fetchAll();
+		};
+		document.addEventListener("visibilitychange", visible);
+		return () => {
+			window.clearInterval(timer);
+			document.removeEventListener("visibilitychange", visible);
+			for (const controller of controllers) controller.abort();
+		};
+	}, [entries, activeProvider]);
+	return answers;
 }
 
 /** The 5-hour limit as a ring: the used share filled from the top, in the context meter's colour band. */
@@ -457,10 +518,16 @@ function LimitsDetails({ snapshot, now }: { readonly snapshot: LimitsSnapshot; r
 	);
 }
 
-/** The model provider chosen for the rail: loading, or a provider id (undefined when none is chosen) and its name. */
+/** The model provider chosen for the rail: loading, or a provider id (undefined when none is chosen), its name and
+ * every provider listed at the workspace for the popover's all-listed view. */
 type ProviderSelection =
 	| { readonly kind: "loading" }
-	| { readonly kind: "ready"; readonly provider: string | undefined; readonly providerLabel: string | undefined };
+	| {
+			readonly kind: "ready";
+			readonly provider: string | undefined;
+			readonly providerLabel: string | undefined;
+			readonly listed: readonly ListedProvider[];
+	  };
 
 const LOADING_SELECTION: ProviderSelection = { kind: "loading" };
 
@@ -481,11 +548,128 @@ function firstOfferedProvider(rows: readonly ProviderRows[] | undefined): Provid
 	return undefined;
 }
 
-/** The rail's ring button and popover, drawn into the injected slot. */
+/** Every listed provider row, keeping the active provider in the list even when the rows are not ready yet. */
+function listedFromRows(
+	rows: readonly ProviderRows[] | undefined,
+	activeProvider: string | undefined,
+	activeLabel: string | undefined,
+): ListedProvider[] {
+	const listed: ListedProvider[] = [];
+	const seen = new Set<string>();
+	const add = (provider: string, label: string | undefined) => {
+		if (provider === "" || seen.has(provider)) return;
+		seen.add(provider);
+		const name = label?.trim() ?? "";
+		listed.push({ provider, label: name === "" ? provider : name });
+	};
+	for (const row of rows ?? []) {
+		const provider = String(row.provider);
+		const label = row.name.trim() || row.providerName.trim() || provider;
+		add(provider, label);
+	}
+	if (activeProvider !== undefined) add(activeProvider, activeLabel);
+	return listed;
+}
+
+/** The popover's all-listed view: one section per listed provider, active provider first, each drawn as its limits
+ * details or its handled problem (no key, expired/invalid key, no subscription, forbidden, untracked, loading). */
+function AllLimitsSources({
+	listed,
+	activeProvider,
+	activeLabel,
+	activeAnswer,
+	now,
+	describeProblem,
+}: {
+	readonly listed: readonly ListedProvider[];
+	readonly activeProvider: string | undefined;
+	readonly activeLabel: string | undefined;
+	readonly activeAnswer: LimitsAnswer | undefined;
+	readonly now: number;
+	readonly describeProblem: (sourceId: string | undefined, sourceLabel: string, reason: string) => string;
+}) {
+	const { t } = useMessages(messages);
+	const entries = useMemo(() => {
+		const ordered: ListedProvider[] = [];
+		const seen = new Set<string>();
+		if (activeProvider !== undefined) {
+			const active = listed.find((entry) => entry.provider === activeProvider);
+			ordered.push({
+				provider: activeProvider,
+				label: activeLabel?.trim() || active?.label || "Limits",
+			});
+			seen.add(activeProvider);
+		}
+		for (const entry of listed) {
+			if (seen.has(entry.provider)) continue;
+			seen.add(entry.provider);
+			ordered.push(entry);
+		}
+		return ordered;
+	}, [listed, activeProvider, activeLabel]);
+	const answers = useListedUsage(entries, activeProvider);
+
+	const sections = entries.map((entry) => {
+		const answer = entry.provider === activeProvider ? activeAnswer : answers.get(entry.provider);
+		if (answer === undefined) {
+			return (
+				<section data-limits-details="" data-limits-source={entry.provider} key={entry.provider}>
+					<header data-limits-head="">
+						<Popover.Title>{entry.label}</Popover.Title>
+					</header>
+					<p data-limits-message="">{t("loading")}</p>
+				</section>
+			);
+		}
+		if (answer.kind === "untracked") {
+			return (
+				<section data-limits-details="" data-limits-source={entry.provider} key={entry.provider}>
+					<header data-limits-head="">
+						<Popover.Title>{entry.label}</Popover.Title>
+					</header>
+					<p data-limits-message="">{t("untracked")}</p>
+				</section>
+			);
+		}
+		if (answer.kind === "ok") {
+			return (
+				<div data-limits-source={entry.provider} key={entry.provider}>
+					<LimitsDetails now={now} snapshot={answer.snapshot} />
+				</div>
+			);
+		}
+		const sourceLabel = answer.source === "" ? entry.label : answer.sourceLabel;
+		const message = describeProblem(answer.source, sourceLabel, answer.reason);
+		return (
+			<section data-limits-details="" data-limits-source={entry.provider} key={entry.provider}>
+				<header data-limits-head="">
+					<Popover.Title>{sourceLabel}</Popover.Title>
+				</header>
+				<p data-limits-message="">{message}</p>
+			</section>
+		);
+	});
+	if (sections.length === 0) {
+		const title = activeLabel ?? "Limits";
+		const message = activeProvider === undefined ? t("noProvider") : t("untracked");
+		sections.push(
+			<section data-limits-details="" data-limits-source="" key="none">
+				<header data-limits-head="">
+					<Popover.Title>{title}</Popover.Title>
+				</header>
+				<p data-limits-message="">{message}</p>
+			</section>,
+		);
+	}
+	return <div data-limits-sources="">{sections}</div>;
+}
+
+/** The rail's ring button and hover stay on the active provider; its popover lists every listed provider. */
 function LimitsRail({ selection }: { readonly selection: ProviderSelection }) {
 	const { t } = useMessages(messages);
 	const provider = selection.kind === "ready" ? selection.provider : undefined;
 	const providerLabel = selection.kind === "ready" ? selection.providerLabel : undefined;
+	const listed = selection.kind === "ready" ? selection.listed : [];
 	const { answer, settled, refresh } = useUsage(provider, providerLabel);
 	const popup = usePopup();
 	const wasOpen = useRef(false);
@@ -535,74 +719,81 @@ function LimitsRail({ selection }: { readonly selection: ProviderSelection }) {
 		}
 	};
 
-	const renderProblem = (source: string, message: string, state: string, mark: "!" | "–") => (
-		<Popover.Root popup={popup}>
-			<Tooltip.Root>
-				<Popover.Trigger
-					render={
-						<Tooltip.Trigger
-							render={
-								<IconButton
-									aria-label={t("problem", source, message)}
-									data-limits-state={state}
-									data-umarahzamy-limits=""
-									density="compact"
-								/>
-							}
-						>
-							<LimitsMutedRing mark={mark} />
-						</Tooltip.Trigger>
-					}
-				/>
-				<Tooltip.Portal>
-					<Tooltip.Positioner side="top" sideOffset={4}>
-						<Tooltip.Popup data-umarahzamy-limits-tip="">{t("problem", source, message)}</Tooltip.Popup>
-					</Tooltip.Positioner>
-				</Tooltip.Portal>
-			</Tooltip.Root>
-			<Popover.Portal>
-				<Popover.Positioner align="start" side="top" sideOffset={4}>
-					<Popover.Popup data-umarahzamy-limits-popup="">
-						<section data-limits-details="">
-							<header data-limits-head="">
-								<Popover.Title>{source}</Popover.Title>
-							</header>
-							<p data-limits-message="">{message}</p>
-						</section>
-					</Popover.Popup>
-				</Popover.Positioner>
-			</Popover.Portal>
-		</Popover.Root>
-	);
-
 	if (selection.kind === "loading") return <LimitsPlaceholder />;
-	if (provider === undefined) {
-		return renderProblem("Limits", t("noProvider"), "untracked", "–");
-	}
-	if (!settled || answer === undefined) return <LimitsPlaceholder />;
-	if (answer.kind === "untracked") {
-		return renderProblem(providerLabel ?? "Limits", t("untracked"), "untracked", "–");
-	}
-	if (answer.kind !== "ok") {
-		const sourceLabel = answer.source === "" ? (providerLabel ?? "Limits") : answer.sourceLabel;
-		const message = describeProblem(answer.source, sourceLabel, answer.reason);
-		return renderProblem(sourceLabel, message, answer.kind, "!");
-	}
-	const snapshot = answer.snapshot;
-	const session = snapshot.windows.find((window) => window.kind === "session") ?? snapshot.windows[0];
-	if (session === undefined) {
-		const sourceLabel = snapshot.sourceLabel === "" ? (providerLabel ?? "Limits") : snapshot.sourceLabel;
-		return renderProblem(sourceLabel, t("malformed"), "error", "!");
-	}
-	const percent = clampPercent(session.usedPercent);
-	const buttonLabel =
-		session.resetsAt === null
-			? t("buttonLabelUnstarted", snapshot.sourceLabel, session.label, percent)
-			: t("buttonLabel", snapshot.sourceLabel, session.label, percent, countdown(Date.parse(session.resetsAt), now));
-	const tip =
-		session.resetsAt === null
-			? t("tipUnstarted", snapshot.sourceLabel, session.label, percent)
-			: t("tip", snapshot.sourceLabel, session.label, percent, countdown(Date.parse(session.resetsAt), now));
+	if (provider !== undefined && (!settled || answer === undefined)) return <LimitsPlaceholder />;
+
+	const active = (():
+		| {
+				readonly buttonLabel: string;
+				readonly tip: string;
+				readonly state: string;
+				readonly ring: ReactNode;
+		  }
+		| undefined => {
+		if (provider === undefined) {
+			const message = t("noProvider");
+			return {
+				buttonLabel: t("problem", "Limits", message),
+				tip: t("problem", "Limits", message),
+				state: "untracked",
+				ring: <LimitsMutedRing mark="–" />,
+			};
+		}
+		if (answer === undefined) return undefined;
+		if (answer.kind === "untracked") {
+			const sourceLabel = providerLabel ?? "Limits";
+			const message = t("untracked");
+			return {
+				buttonLabel: t("problem", sourceLabel, message),
+				tip: t("problem", sourceLabel, message),
+				state: "untracked",
+				ring: <LimitsMutedRing mark="–" />,
+			};
+		}
+		if (answer.kind !== "ok") {
+			const sourceLabel = answer.source === "" ? (providerLabel ?? "Limits") : answer.sourceLabel;
+			const message = describeProblem(answer.source, sourceLabel, answer.reason);
+			return {
+				buttonLabel: t("problem", sourceLabel, message),
+				tip: t("problem", sourceLabel, message),
+				state: answer.kind,
+				ring: <LimitsMutedRing mark="!" />,
+			};
+		}
+		const snapshot = answer.snapshot;
+		const session = snapshot.windows.find((window) => window.kind === "session") ?? snapshot.windows[0];
+		if (session === undefined) {
+			const sourceLabel = snapshot.sourceLabel === "" ? (providerLabel ?? "Limits") : snapshot.sourceLabel;
+			const message = t("malformed");
+			return {
+				buttonLabel: t("problem", sourceLabel, message),
+				tip: t("problem", sourceLabel, message),
+				state: "error",
+				ring: <LimitsMutedRing mark="!" />,
+			};
+		}
+		const percent = clampPercent(session.usedPercent);
+		return {
+			buttonLabel:
+				session.resetsAt === null
+					? t("buttonLabelUnstarted", snapshot.sourceLabel, session.label, percent)
+					: t(
+							"buttonLabel",
+							snapshot.sourceLabel,
+							session.label,
+							percent,
+							countdown(Date.parse(session.resetsAt), now),
+						),
+			tip:
+				session.resetsAt === null
+					? t("tipUnstarted", snapshot.sourceLabel, session.label, percent)
+					: t("tip", snapshot.sourceLabel, session.label, percent, countdown(Date.parse(session.resetsAt), now)),
+			state: "ok",
+			ring: <LimitsRing percent={percent} semantic={semanticOf(percent)} />,
+		};
+	})();
+	if (active === undefined) return <LimitsPlaceholder />;
+
 	return (
 		<Popover.Root popup={popup}>
 			<Tooltip.Root>
@@ -611,27 +802,36 @@ function LimitsRail({ selection }: { readonly selection: ProviderSelection }) {
 						<Tooltip.Trigger
 							render={
 								<IconButton
-									aria-label={buttonLabel}
-									data-limits-state="ok"
+									aria-label={active.buttonLabel}
+									data-limits-state={active.state}
 									data-umarahzamy-limits=""
 									density="compact"
 								/>
 							}
 						>
-							<LimitsRing percent={percent} semantic={semanticOf(percent)} />
+							{active.ring}
 						</Tooltip.Trigger>
 					}
 				/>
 				<Tooltip.Portal>
 					<Tooltip.Positioner side="top" sideOffset={4}>
-						<Tooltip.Popup data-umarahzamy-limits-tip="">{tip}</Tooltip.Popup>
+						<Tooltip.Popup data-umarahzamy-limits-tip="">{active.tip}</Tooltip.Popup>
 					</Tooltip.Positioner>
 				</Tooltip.Portal>
 			</Tooltip.Root>
 			<Popover.Portal>
 				<Popover.Positioner align="start" side="top" sideOffset={4}>
 					<Popover.Popup data-umarahzamy-limits-popup="">
-						<LimitsDetails now={now} snapshot={snapshot} />
+						{popup.open ? (
+							<AllLimitsSources
+								activeAnswer={answer}
+								activeLabel={providerLabel}
+								activeProvider={provider}
+								describeProblem={describeProblem}
+								listed={listed}
+								now={now}
+							/>
+						) : null}
 					</Popover.Popup>
 				</Popover.Positioner>
 			</Popover.Portal>
@@ -665,7 +865,16 @@ function SessionProvider({ session }: { readonly session: SessionId }) {
 	) {
 		return <LimitsRail selection={LOADING_SELECTION} />;
 	}
-	return <LimitsRail selection={{ kind: "ready", provider, providerLabel }} />;
+	return (
+		<LimitsRail
+			selection={{
+				kind: "ready",
+				provider,
+				providerLabel,
+				listed: listedFromRows(rows, provider ?? undefined, providerLabel),
+			}}
+		/>
+	);
 }
 
 /** Without an open chat session: the nearest session defaults, else the first provider offered there. */
@@ -678,7 +887,17 @@ function DefaultProvider({ workspace }: { readonly workspace: WorkspaceId }) {
 	const rows = offered.kind === "ready" ? offered.rows : undefined;
 	const provider =
 		(defaults.kind === "ready" ? defaults.defaults?.model?.provider : undefined) ?? firstOfferedProvider(rows);
-	return <LimitsRail selection={{ kind: "ready", provider, providerLabel: providerLabelOf(rows, provider) }} />;
+	const providerLabel = providerLabelOf(rows, provider);
+	return (
+		<LimitsRail
+			selection={{
+				kind: "ready",
+				provider,
+				providerLabel,
+				listed: listedFromRows(rows, provider, providerLabel),
+			}}
+		/>
+	);
 }
 
 /** Picks the provider source: a session's open chat provider, else the nearest default provider at the workspace. */
