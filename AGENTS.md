@@ -4,25 +4,25 @@
 
 - Plugin id: `umarahzamy.limits`
 - Title: `Limits`
-- Requires: `pi.coding`, `pi.shell-env`
+- Requires: `pi.coding`, `pi.providers`
 - Source: `git:github.com/umarahzamy/pi-roam-limits`
-- Server keys: `OPENCODE_API_KEY` and `AI_GATEWAY_API_KEY` — followed from Pi's login shell environment via `ShellVariableFollowers` (`pi.shell-env`) and falling back to the server process environment, resolved on each server fetch; never logged, never sent to the page. A followed variable change clears that source's cache.
+- Server keys: resolved on each fetch through the documented `ModelProvider.authorize` server interface (`pi.providers`) using `thingAs(self, ModelProvider)` and the server root context; only `auth.apiKey` is used, in memory, for the fixed source endpoint; never logged, never sent to the page, never read from private provider/secrets tables. The key saved by Add provider is the single credential for chat and limits.
 
 ## Files
 
 - `contract.ts` — `LimitsWindowKind`, `LimitsWindow`, `LimitsSnapshot`, `LimitsAnswer` (the usage route's answer).
 - `sources.ts` — source descriptors (id, label, env var, key console, plan label, covered provider types) and provider-kind mapping; shared by server and page.
-- `limits-keys.ts` — `resolveApiKey`: followed login shell key first, server environment fallback.
+- `limits-auth.ts` — `providerAuthFailure`: maps `ModelProvider.authorize` errors to value-free limits reasons.
 - `limits-fetch.ts` — shared fetch types, error-body inspection and auth/subscription classification helpers (no provider text is surfaced verbatim).
 - `limits-format.ts` — pure helpers: `clampPercent`, `semanticOf` (context meter thresholds), `countdown`.
 - `limits-source.ts` — the OpenCode Go adapter: `parseOpenCodeGoUsage`, `classifyOpenCodeFailure`, `fetchOpenCodeGoUsage`.
 - `limits-vercel.ts` — the Vercel Token Pass adapter: `parseVercelTokenPassCredits`, `classifyVercelFailure`, `fetchVercelTokenPassCredits`.
-- `server.ts` — the usage route (`GET /x/umarahzamy.limits/usage?provider=<provider thing id>`) mapping the provider's thing kind to its source, with per-source 15 s snapshot cache, 5 min unavailable cache and in-flight sharing; follows the shell environment variables as a `ShellVariableFollowers` follower and clears a source's cache when its variable changes or stops being followed.
+- `server.ts` — the usage route (`GET /x/umarahzamy.limits/usage?provider=<provider thing id>`) mapping the provider's thing kind to its source, resolving the provider's request auth via `ModelProvider.authorize`, with per-provider-and-source 15 s snapshot cache, 5 min unavailable cache and in-flight sharing.
 - `web.tsx` — the page hold: adopted stylesheet, rail-foot slot observer, provider selection (open chat's main conversation choice, else nearest defaults / first offered), ring button (snapshot or muted problem/untracked ring), hover tooltip and popover details.
 - `messages.ts` — English labels, problem wording and countdown/percentage formatting.
 - `plugin.ts` — plugin name factory; no imports from the plugin.
 - `test/limits.test.ts` — pure tests for formatting, thresholds, OpenCode parsing/classification/fetching.
-- `test/keys.test.ts` — pure tests for shell-env key precedence and fallback.
+- `test/auth.test.ts` — pure tests for mapping provider auth failures to limits reasons.
 - `test/vercel.test.ts` — pure tests for Vercel credits parsing/classification/fetching, plus provider-kind/source mapping.
 - `docs/limits-contract.md` — route, source mapper, DOM anchors, CSP and popup contract.
 
@@ -59,14 +59,14 @@
   - Reset time shows countdown (at most two units) plus local clock (5-hour) or weekday/day/month and clock (weekly, monthly), formatted inside the message catalog so the Pi language's formats apply.
   - Refresh on provider change/mount, on `visibilitychange` to visible, every 60 s while visible, and when the popover opens; a failed `error` refresh keeps the last good snapshot; `unavailable` replaces it; an open popover stays open showing the new answer/problem. Until the first request settles, an `aria-hidden` placeholder (`[data-umarahzamy-limits-placeholder]`, same 24 px / narrow 40 px box) shows the empty track ring (`LimitsRing` at 0%).
   - A 15 s ticker recomputes the countdown text; the rail button's fill and touch sizes mirror `rail.module.css` through rules scoped to `[data-umarahzamy-limits-host] > [data-icon-button]`.
-  - Keys: a followed login-shell value (`OPENCODE_API_KEY`, `AI_GATEWAY_API_KEY`) wins over the server's `process.env`; the plugin follows both names for the server's life through `ShellVariableFollowers` and clears that source's cache (cached snapshot/unavailable/running state) when the variable changes or is reported not followed, so a key edited in startup files is picked up without restarting Pi.
+  - Keys: the server resolves the provider thing's request auth through `ModelProvider.authorize` (`thingAs(self, ModelProvider)` under the server root); only `auth.apiKey` is passed to the fixed usage HTTP request. Provider auth failures map to value-free unavailable/error reasons (`missing-key`, `key-failed`, `sign-in-again`, `configured-provider`, `provider-auth`, `timeout`).
 - Adding a source: add a descriptor in `sources.ts` (env var, covered provider types) and an adapter (or branch in `server.ts`) answering the same `LimitsAnswer`; the page is source-agnostic.
 
 ## Constraints
 
 - Do not modify `pi.coding` or other built-ins; work through the DOM anchors and public web APIs above (`useRoute`, `useWorkspace`, `useSessionAgent`, `useMainConversation`, `ConversationChoice`, `useNearestDefaults`, `useSessionModels`).
 - No inline styles or `<style>` elements (Pi's CSP); use the adopted stylesheet and SVG presentation attributes only. Forced-colour rules must match the normal rules' selector specificity and set `forced-color-adjust: none` with `Highlight`.
-- Never send `OPENCODE_API_KEY`, `AI_GATEWAY_API_KEY` or the page's sign-in token to the wrong side, log them, or put them in an error/reason: the page sends only its own Bearer token to Pi's route; the server sends only the source's key to its endpoint; provider error text is only classified, never copied into answers or logs.
+- Never send a provider API key or the page's sign-in token to the wrong side, log them, or put them in an error/reason: the page sends only its own Bearer token to Pi's route; the server sends only the provider's resolved API key to its fixed source endpoint; provider error text is only classified, never copied into answers or logs. Never read `pi.providers` private tables or `EncryptedValueStore` directly.
 - Keep the route path, answer shape, source mappers and DOM hooks stable; update README/docs and bump versions for behavior changes.
 - Keep the MutationObserver disconnect, slot removal and fetch abort cleanup; no leaked DOM nodes or timers on unmount.
 

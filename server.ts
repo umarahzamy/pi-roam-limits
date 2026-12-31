@@ -1,20 +1,26 @@
 // The limits plugin on the server: one route (`GET /x/umarahzamy.limits/usage`) maps the active model provider to a
-// limits source and reads its endpoint with the source's env var. Keys follow Pi's login shell environment (through
-// `ShellVariableFollowers`) and fall back to the server process environment; a shell change clears that source's
-// cache. A short cache (15 s for a snapshot, 5 min for unavailable, nothing for errors) and in-flight sharing keep a
-// page's poll and several tabs to one request per source; keys never leave the server and an error carries only a
-// reason.
+// limits source and reads its endpoint with the provider's request auth resolved through the documented
+// `ModelProvider.authorize` server interface (`pi.providers`). Only `auth.apiKey` is used, in memory, for the fixed
+// usage endpoint; the plugin never reads private provider stores or secrets tables and never exposes a key. A short
+// cache (15 s for a snapshot, 5 min for unavailable, nothing for errors) and in-flight sharing keep a page's poll and
+// several tabs to one request per provider and source; an error carries only a reason.
 
-import { contribute, defineFacet, type JsonValue, type ThingId } from "@earendil-works/pi-roam/v1";
-import { Http, Things } from "@earendil-works/pi-roam/v1/server";
-import { ShellVariableFollowers } from "@earendil-works/pi-roam/v1/server/shell-env";
+import {
+	type Ctx,
+	contribute,
+	defineFacet,
+	type JsonValue,
+	PI_WORKSPACE,
+	type ThingId,
+} from "@earendil-works/pi-roam/v1";
+import { ModelProvider, type ProviderId } from "@earendil-works/pi-roam/v1/providers";
+import { Http, ServerRuntime, Things, thingAs } from "@earendil-works/pi-roam/v1/server";
 import type { LimitsAnswer } from "./contract.ts";
-import { resolveApiKey } from "./limits-keys.ts";
+import { providerAuthFailure } from "./limits-auth.ts";
 import { fetchOpenCodeGoUsage, USAGE_TIMEOUT_MS } from "./limits-source.ts";
 import { fetchVercelTokenPassCredits } from "./limits-vercel.ts";
 import { limitsPlugin } from "./plugin.ts";
 import {
-	LIMITS_SOURCES,
 	type LimitsSource,
 	OPENCODE_GO_SOURCE,
 	providerTypeFromKind,
@@ -38,12 +44,8 @@ type SourceState = {
 	running?: Promise<LimitsAnswer>;
 };
 
-/** The env vars the plugin follows from the login shell. */
-const KEY_VARIABLES: readonly string[] = LIMITS_SOURCES.map((source) => source.envVar);
-
-/** Fetches `source`'s limits with its env var's key (login shell first, else the server environment). */
-function fetchSource(source: LimitsSource, shellKeys: ReadonlyMap<string, string>): Promise<LimitsAnswer> {
-	const apiKey = resolveApiKey(source.envVar, shellKeys, process.env);
+/** Fetches `source`'s limits with the provider's request-scoped API key. */
+function fetchSource(source: LimitsSource, apiKey: string): Promise<LimitsAnswer> {
 	const signal = AbortSignal.timeout(USAGE_TIMEOUT_MS);
 	const fetchImpl = (url: string, init: { readonly headers: Record<string, string>; readonly signal: AbortSignal }) =>
 		fetch(url, init);
@@ -53,32 +55,10 @@ function fetchSource(source: LimitsSource, shellKeys: ReadonlyMap<string, string
 }
 
 export default defineFacet((host) => {
-	/** Keys last read by the shell environment plugin (`undefined`/unset entries are removed). */
-	const shellKeys = new Map<string, string>();
 	const states = new Map<string, SourceState>();
-	const forgetSourceFor = (envVar: string): void => {
-		const source = LIMITS_SOURCES.find((candidate) => candidate.envVar === envVar);
-		if (source !== undefined) states.delete(source.id);
-	};
-	contribute(host, limitsPlugin.id("variables"), (self) => {
-		const names = self.writable<readonly string[]>(KEY_VARIABLES);
-		self.contribute(ShellVariableFollowers, [
-			{
-				follower: limitsPlugin.id("variables"),
-				names,
-				changed: async (name, value) => {
-					if (value === undefined || value === "") shellKeys.delete(name);
-					else shellKeys.set(name, value);
-					forgetSourceFor(name);
-				},
-				notFollowed: async (variables) => {
-					for (const name of variables) shellKeys.delete(name);
-					for (const name of variables) forgetSourceFor(name);
-				},
-			},
-		]);
-	});
 	contribute(host, limitsPlugin.id("usage"), (self) => {
+		const runtime = self.registry(ServerRuntime);
+		const asProvider = thingAs(self, ModelProvider);
 		const stateOf = (id: string): SourceState => {
 			let state = states.get(id);
 			if (state === undefined) {
@@ -87,12 +67,38 @@ export default defineFacet((host) => {
 			}
 			return state;
 		};
-		const read = (source: LimitsSource, fresh: boolean): Promise<LimitsAnswer> => {
-			const state = stateOf(source.id);
+		/** Resolves provider `provider`'s request-scoped API key through the documented ModelProvider interface. */
+		const resolveKey = async (
+			provider: ProviderId,
+			source: LimitsSource,
+			ctx: Ctx,
+		): Promise<{ readonly kind: "key"; readonly key: string } | LimitsAnswer> => {
+			try {
+				const key = await runtime.value.host.root(async (root) => {
+					const ref = await asProvider({ workspace: PI_WORKSPACE, thing: provider }, root);
+					if (ref.authorize === undefined) throw new Error("providers: authorize is not granted");
+					const auth = await ref.authorize({}, root);
+					return auth.auth.apiKey ?? "";
+				}, ctx);
+				if (key === "")
+					return { kind: "unavailable", source: source.id, sourceLabel: source.label, reason: "missing-key" };
+				return { kind: "key", key };
+			} catch (error) {
+				const failure = providerAuthFailure(error);
+				return { kind: failure.kind, source: source.id, sourceLabel: source.label, reason: failure.reason };
+			}
+		};
+		const read = (provider: ProviderId, source: LimitsSource, fresh: boolean, ctx: Ctx): Promise<LimitsAnswer> => {
+			const cacheKey = `${source.id}:${provider}`;
+			const state = stateOf(cacheKey);
 			if (!fresh && state.cached !== undefined && Date.now() - state.cached.at < cacheMs(state.cached.answer))
 				return Promise.resolve(state.cached.answer);
 			if (state.running !== undefined) return state.running;
-			const run = fetchSource(source, shellKeys)
+			const run = resolveKey(provider, source, ctx)
+				.then((resolved) => {
+					if (resolved.kind !== "key") return resolved;
+					return fetchSource(source, resolved.key);
+				})
 				.then((answer) => {
 					state.cached = cacheMs(answer) > 0 ? { at: Date.now(), answer } : undefined;
 					return answer;
@@ -120,7 +126,7 @@ export default defineFacet((host) => {
 							const providerType = kind === null || kind === undefined ? undefined : providerTypeFromKind(kind);
 							const source = providerType === undefined ? undefined : sourceForProviderType(providerType);
 							if (source === undefined) return { kind: "untracked", provider };
-							return read(source, request.query.has("fresh"));
+							return read(provider as ProviderId, source, request.query.has("fresh"), ctx);
 						};
 						// The answer is plain JSON (readonly types only in TypeScript).
 						return { kind: "json", value: (await answer()) as unknown as JsonValue };

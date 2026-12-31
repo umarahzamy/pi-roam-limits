@@ -38,15 +38,19 @@ The server reads the provider thing's kind with `Things.kindOf`, takes the suffi
 { "kind": "untracked", "provider": "<provider thing id>" }
 ```
 
-- Keys (`OPENCODE_API_KEY`, `AI_GATEWAY_API_KEY`) are resolved on each server fetch: the login shell's value followed through `ShellVariableFollowers` (`pi.shell-env`) wins, else the server process environment, else empty. A followed variable change or `notFollowed` clears that source's cache (snapshot, unavailable and in-flight state), so a key edited in shell startup files takes effect without a server restart. They never appear in the answer, an error reason or a log. A missing key makes no request.
+- Keys are resolved on each server fetch through the documented `ModelProvider.authorize` server interface: the server holds the provider thing via `thingAs(self, ModelProvider)` under `ServerRuntime` root and uses only `auth.apiKey` in memory for the fixed vendor usage endpoint. It never reads private provider/secrets tables or `EncryptedValueStore`; the key never appears in the answer, an error reason or a log. Provider auth failures map to value-free reasons (`missing-key`, `key-failed`, `sign-in-again`, `configured-provider`, `provider-auth`, `timeout`). A missing key makes no request.
 - Timeout is 10 s (`AbortSignal.timeout`); `signal.aborted` after a fetch rejection is reported as `timeout`, otherwise `network`.
 - An `error` answer isn't cached; the page keeps showing its last good snapshot. An `unavailable` answer replaces it; an open popover stays open and explains the new answer.
 
 ### Reason codes and messages
 
-- `missing-key` → "No API key — set `<ENV>`"
-- `expired-key` → "API key expired — create a new key in OpenCode Console" / "…in Vercel AI Gateway"
-- `invalid-key` → "API key invalid — check `<ENV>`" (covers non-existent keys, wrong keys and `Unauthorized`/`Invalid credential`)
+- `missing-key` → "No API key — sign in to the model provider"
+- `expired-key` → "API key expired — re-sign in or create a new key in OpenCode Console" / "…in Vercel AI Gateway"
+- `invalid-key` → "API key invalid — check the key in the model provider's settings" (covers non-existent keys, wrong keys and `Unauthorized`/`Invalid credential`)
+- `sign-in-again` → "Sign in again in the model provider's settings"
+- `key-failed` → "Couldn't read the provider's API key"
+- `configured-provider` → "Limits can't read a customized provider's key yet"
+- `provider-auth` → "Couldn't get the provider's API key"
 - `no-subscription` → "No active OpenCode Go subscription" / "No active Vercel Token Pass"
 - `forbidden` → "This key can't read usage" (OpenCode) / "This key can't read Token Pass usage — use a standard AI Gateway key" (Vercel)
 - `balance-unavailable` → "Couldn't read Token Pass balance right now" (retried, not cached)
@@ -55,7 +59,7 @@ The server reads the provider thing's kind with `Things.kindOf`, takes the suffi
 
 ## OpenCode Go adapter
 
-`limits-source.ts` calls `GET https://opencode.ai/zen/go/v1/usage` with `authorization: Bearer ${OPENCODE_API_KEY}` and `accept: application/json`.
+`limits-source.ts` calls `GET https://opencode.ai/zen/go/v1/usage` with `authorization: Bearer <resolved provider API key>` and `accept: application/json`.
 
 The response shape verified against the live endpoint:
 
@@ -81,7 +85,7 @@ OpenCode's non-OK responses observed on 2026-12-31:
 
 ## Vercel Token Pass adapter
 
-`limits-vercel.ts` calls `GET https://ai-gateway.vercel.sh/v1/credits` with `authorization: Bearer ${AI_GATEWAY_API_KEY}` and `accept: application/json`.
+`limits-vercel.ts` calls `GET https://ai-gateway.vercel.sh/v1/credits` with `authorization: Bearer <resolved provider API key>` and `accept: application/json`.
 
 The fixture shape (`token_pass`):
 
@@ -164,7 +168,7 @@ A second source is another adapter answering the same `LimitsAnswer` plus a `sou
 Manual checks in a running Pi Roam:
 
 1. In an OpenCode Go session, the ring follows that session's chosen provider; on a project/start screen it follows the nearest default provider. With a valid key, it shows the 5-hour share and the popover lists all source windows; with an expired key it shows a muted `!` ring and "OpenCode Go: API key expired — create a new key in OpenCode Console" on hover and in the popover.
-2. With two listed providers (e.g. OpenCode Go with no subscription and Vercel Token Pass active), the ring/hover stay on the session/default provider while the popover lists both sections, active first, each showing its limits or handled problem. A provider with no limits source (e.g. Radius) shows a muted `–` ring and "Limits are not tracked for this provider"; Vercel AI Gateway without `AI_GATEWAY_API_KEY` shows "Vercel Token Pass: No API key — set AI_GATEWAY_API_KEY".
+2. With two listed providers (e.g. OpenCode Go with no subscription and Vercel Token Pass active), the ring/hover stay on the session/default provider while the popover lists both sections, active first, each showing its limits or handled problem. A provider with no limits source (e.g. Radius) shows a muted `–` ring and "Limits are not tracked for this provider"; Vercel AI Gateway without a signed-in key shows "Vercel Token Pass: No API key — sign in to the model provider".
 3. Hovering or keyboard-focusing shows the tooltip with source, used share and reset countdown; the fill matches the context meter colours at low, ≥80% and ≥95% values.
 4. Clicking opens the popover listing the source's windows and resets (or the problem); Back/Escape click-outside close it.
 5. The ring stays visible before Inbox in expanded, collapsed and drawer rails, and the empty track shows while the first answer is in flight.

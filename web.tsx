@@ -687,11 +687,19 @@ function LimitsRail({ selection }: { readonly selection: ProviderSelection }) {
 		const source = sourceId === undefined || sourceId === "" ? undefined : sourceOf(sourceId);
 		switch (reason) {
 			case "missing-key":
-				return t("missingKey", source?.envVar ?? "the API key");
+				return t("missingKey");
 			case "expired-key":
 				return t("expiredKey", source?.keyConsole ?? sourceLabel);
 			case "invalid-key":
-				return t("invalidKey", source?.envVar ?? "the API key");
+				return t("invalidKey");
+			case "sign-in-again":
+				return t("signInAgain");
+			case "key-failed":
+				return t("keyFailed");
+			case "configured-provider":
+				return t("configuredProvider");
+			case "provider-auth":
+				return t("providerAuth");
 			case "no-subscription":
 				return t("noSubscription", source?.planLabel ?? sourceLabel);
 			case "forbidden":

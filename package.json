@@ -1,6 +1,6 @@
 {
 	"name": "pi-roam-limits",
-	"version": "0.3.1",
+	"version": "0.4.0",
 	"description": "Shows coding-pass limits as a ring in the coding rail for OpenCode Go and Vercel Token Pass, following the active chat's model provider.",
 	"keywords": [
 		"pi-roam-plugin"

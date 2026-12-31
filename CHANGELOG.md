@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0]
+
+### Changed
+
+- Limits now resolves each provider's API key on the server through the documented `ModelProvider.authorize` server interface (`pi.providers`), using only the request-scoped `auth.apiKey` for the fixed vendor usage endpoint. The key stored by **Add provider** is the single credential for both chat and the ring; `OPENCODE_API_KEY` / `AI_GATEWAY_API_KEY` env vars and `pi.shell-env` following are no longer needed by this plugin.
+- The usage cache is keyed per provider and source. Provider authorization failures are reported as handled states: missing/stopped key, key reading failed, sign-in again, customized provider configuration, provider auth failure, or timeout.
+- Problem wording no longer names environment variables; it points to the model provider's settings or sign-in.
+
 ## [0.3.1]
 
 ### Fixed
